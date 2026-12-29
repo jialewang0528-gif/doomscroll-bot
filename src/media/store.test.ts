@@ -1,0 +1,40 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { deleteVideo, loadVideo, saveVideo, videoPath } from "./store.ts";
+
+const calls: { url: string; init: RequestInit | undefined }[] = [];
+let respond: (url: string) => Response;
+
+beforeEach(() => {
+  calls.length = 0;
+  vi.stubEnv("BLOB_READ_WRITE_TOKEN", "vercel_blob_rw_teststore_fake");
+  vi.stubEnv("VERCEL_BLOB_RETRIES", "0");
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), init });
+    return respond(String(input));
+  });
+});
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+test("a video is stored privately, at a path the run can work out again", async () => {
+  respond = () => Response.json({ url: "x", downloadUrl: "x", pathname: "x", contentType: "video/mp4", contentDisposition: "", etag: "e" });
+  await saveVideo(videoPath("item", 2), Buffer.from("v"), "video/mp4");
+  const headers = new Headers(calls[0]!.init?.headers);
+  expect(calls[0]!.url).toContain(encodeURIComponent("reels/item/2"));
+  expect(headers.get("x-vercel-blob-access")).toBe("private");
+  expect(headers.get("x-add-random-suffix")).not.toBe("1");
+  expect(headers.get("x-allow-overwrite")).toBe("1");
+  expect(headers.get("x-ttl-days")).toBe("1");
+});
+
+test("a stored video is read back from the private host", async () => {
+  respond = () => new Response("bytes", { headers: { "content-type": "video/mp4" } });
+  expect(await loadVideo("reels/item/1")).toEqual({ bytes: Buffer.from("bytes"), type: "video/mp4" });
+  expect(new URL(calls[0]!.url).hostname).toContain(".private.blob.");
+});
+
+test("deleting twice is fine, and other errors are reported as codes", async () => {
+  respond = () => Response.json({ error: { code: "not_found", message: "gone" } }, { status: 404 });
+  await expect(deleteVideo("reels/item/1")).resolves.toBeUndefined();
+  respond = () => Response.json({ error: { code: "forbidden", message: "secret detail" } }, { status: 403 });
+  await expect(deleteVideo("reels/item/1")).rejects.toMatchObject({ message: "blob_unreachable" });
+});
