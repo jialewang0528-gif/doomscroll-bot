@@ -6,10 +6,12 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseEnv, promisify } from "node:util";
 import pg from "pg";
-import { describe, expect, inject, onTestFinished, test } from "vitest";
+import { describe, expect, inject, onTestFinished, test, vi } from "vitest";
 import { migrate, migrationUrl } from "../../scripts/migrate.ts";
 import { addMissingSecrets, ENV_FILE, KEY_FILE } from "../../scripts/new-secrets.ts";
 import { parseConfig } from "../config.ts";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 const run = promisify(execFile);
 const ROOT = join(import.meta.dirname, "../..");

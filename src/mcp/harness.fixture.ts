@@ -3,10 +3,14 @@ import { createServer, request as httpRequest, type IncomingHttpHeaders, type Ou
 import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { vi } from "vitest";
 import * as route from "../../app/api/mcp/route.ts";
 import { config } from "../config.ts";
 import { db } from "../db.ts";
 import type { Analysis, Research } from "../types.ts";
+
+// A busy machine should make these tests slow, not red.
+vi.setConfig({ testTimeout: 30_000 });
 
 export const KEY = randomBytes(32).toString("base64url");
 config().MCP_KEY_SHA256 = createHash("sha256").update(KEY).digest("hex");

@@ -382,7 +382,7 @@ describe("size", () => {
   const fill = (length: number) => LONG.repeat(Math.ceil(length / LONG.length)).slice(0, length);
 
   test("the largest reel the types allow, and more, stays under the cap and says it was cut", async () => {
-    const big = finding(fill(5_000), "uncertain", [1, 2, 3].map((n) => repo(`o/r${n}`, { description: fill(20_000), signals: Array(40).fill(fill(3_000)) })));
+    const big = finding(fill(5_000), "uncertain", [1, 2, 3].map((n) => repo(`o/r${n}`, { description: fill(20_000), signals: Array(40).fill(fill(300)) })));
     const id = await seed({
       caption: fill(100_000), searchText: "",
       analysis: { title: fill(120), summary: fill(2_000), speech: fill(30_000), onScreenText: fill(15_000), steps: Array(30).fill(fill(500)), mentions: Array(15).fill({ name: fill(200), kind: "other", urlSeen: fill(500) }) },

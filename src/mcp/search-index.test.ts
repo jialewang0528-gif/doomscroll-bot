@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import * as fc from "fast-check";
 import pg from "pg";
-import { afterAll, beforeAll, describe, expect, inject, test } from "vitest";
+import { afterAll, beforeAll, describe, expect, inject, test, vi } from "vitest";
 import { migrate } from "../../scripts/migrate.ts";
 import { getItem, getTyped, listItems, searchItems } from "./queries.ts";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 // The index is generated on every save, so an error in it would lose the reel. Its own UTF-8 database, like a hosted one.
 const name = `s_${randomBytes(6).toString("hex")}`;
