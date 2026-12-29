@@ -102,8 +102,8 @@ describe("new-secrets", () => {
     expect(stdout.trim().split("\n")).toHaveLength(4);
     const example = parseEnv(await readFile(join(ROOT, ".env.example"), "utf8"));
     const settings = (await readFile(join(ROOT, "src/config.ts"), "utf8")).match(/^ {2}[A-Z][A-Z0-9_]+(?=:)/gm)!.map((name) => name.trim());
-    // Only the scripts read these two, so the app's own settings do not list them.
-    expect(Object.keys(example).sort()).toEqual([...new Set([...settings, "DATABASE_URL_UNPOOLED", "META_APP_ID"])].sort());
+    // Only the scripts read these three, so the app's own settings do not list them.
+    expect(Object.keys(example).sort()).toEqual([...new Set([...settings, "DATABASE_URL_UNPOOLED", "META_APP_ID", "APP_URL"])].sort());
     expect(Object.values(example).join("")).toBe("");
   });
 });

@@ -116,12 +116,25 @@ vercel deploy --prod
 
 *It worked if* the deployment finishes, and opening `https://YOUR-APP.vercel.app/api/mcp` in a browser shows an error 401. That means it is running and refusing strangers.
 
-`YOUR-APP.vercel.app` is the production domain shown on the project's page. Use exactly that one from here on.
+`YOUR-APP.vercel.app` is the production domain shown on the project's page. Copy it from there instead of typing it, open it once to be sure it is yours, and add it to `.env.local` with nothing after it:
+
+```
+APP_URL=https://YOUR-APP.vercel.app
+```
+
+Use exactly that address from here on. Meta sends your messages to whatever address you give it, so a typo would send them to a stranger.
+
+**Limit strangers.** Anyone can send requests to the webhook address. This makes Vercel refuse a source that sends more than 100 a minute. The free plan includes one such rule:
+
+```bash
+vercel firewall rules add "Limit the webhook" --condition '{"type":"path","op":"eq","value":"/api/instagram"}' --action rate_limit --rate-limit-window 60 --rate-limit-requests 100 --rate-limit-keys ip --yes
+vercel firewall publish
+```
 
 ## 7. Point Meta at your server
 
 1. In the App Dashboard, back on **API setup with Unified login**, open **Configure webhooks**:
-   - **Callback URL:** `https://YOUR-APP.vercel.app/api/instagram`
+   - **Callback URL:** the value of `APP_URL`, then `/api/instagram`. For example, `https://YOUR-APP.vercel.app/api/instagram`
    - **Verify token:** the value of `META_VERIFY_TOKEN` in `.env.local`
 2. Select **Verify and save**. Then subscribe to the **messages** field.
 3. Click **Publish** in the left menu. Meta sends nothing to an unpublished app. It asks for a privacy policy URL, an icon and a category first. A public page of your own that says what the bot stores is enough. You do not need App Review, because the bot only serves accounts you own.
@@ -184,6 +197,29 @@ Migrate before you deploy, because new code expects the new tables. `Nothing to 
 | The Instagram token | Generate a new one (step 5) and run `scripts/save-token.ts`. No deploy needed. |
 | Claude's key | Delete the `MCP_KEY_SHA256` line from `.env.local` and the file `.env.mcp-key.local`. Run `scripts/new-secrets.ts`, update `MCP_KEY_SHA256` in Vercel, deploy, then remove the connector in Claude and add it again. |
 | `TOKEN_ENCRYPTION_KEY` | Change it in both places and deploy, then run `scripts/save-token.ts` again. |
+
+## If a wrong address was ever registered
+
+If Meta ever had a wrong callback URL, whoever owns that address may have seen `META_VERIFY_TOKEN`, your `PAIRING_CODE` and your messages. Correct the address in **Configure webhooks** and in `APP_URL` first. Then replace all three secrets, including Claude's key:
+
+```bash
+grep -vE '^(PAIRING_CODE|META_VERIFY_TOKEN|MCP_KEY_SHA256)=' .env.local > .env.local.tmp && mv .env.local.tmp .env.local
+rm -f .env.mcp-key.local
+node scripts/new-secrets.ts
+for name in PAIRING_CODE META_VERIFY_TOKEN MCP_KEY_SHA256; do grep "^$name=" .env.local | cut -d= -f2- | tr -d '\n' | vercel env update "$name" --environment production --yes; done
+vercel deploy --prod
+```
+
+After that:
+
+1. In **Configure webhooks**, enter the new `META_VERIFY_TOKEN` and verify again.
+2. In Claude, remove the connector and add it again with the new key (step 9).
+3. Send the bot the new `PAIRING_CODE`. If it answers `Paired`, you are still its only user. If it stays silent, someone else may have paired first. Unpair them, then send the code again:
+
+   ```bash
+   node --env-file=.env.local --input-type=module -e 'import { db } from "./src/db.ts"; await db().query("DELETE FROM owner"); await db().end();'
+   ```
+4. Run `scripts/check-setup.ts` again.
 
 ## Delete everything
 

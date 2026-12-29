@@ -1,19 +1,23 @@
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { inspect, promisify } from "node:util";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { checkSetup } from "../../scripts/check-setup.ts";
 import { readSecret } from "../../scripts/common.ts";
 import { checkAndSaveToken } from "../../scripts/save-token.ts";
 import { subscribe } from "../../scripts/subscribe.ts";
+import * as hook from "../../app/api/instagram/route.ts";
+import * as mcp from "../../app/api/mcp/route.ts";
 import { config, parseConfig } from "../config.ts";
 import { db } from "../db.ts";
 import { readToken, saveToken } from "../instagram/token.ts";
 
 vi.setConfig({ testTimeout: 30_000 });
+vi.mock("next/server", () => ({ after: () => {} }));
+vi.mock("../start.ts", () => ({ startProcessing: async () => {} }));
 
 const blobs = vi.hoisted(() => ({ broken: false, saved: new Map<string, Uint8Array>() }));
 vi.mock("@vercel/blob", () => ({
@@ -26,7 +30,24 @@ vi.mock("@vercel/blob", () => ({
 const TOKEN = `EAA${randomBytes(40).toString("hex")}`;
 const APP = "990000000000001";
 const ACCOUNT = config().IG_ACCOUNT_ID;
-const HOOK = "https://bot.example/api/instagram";
+const APP_URL = "https://bot.example";
+const HOOK = `${APP_URL}/api/instagram`;
+
+/** The real routes, so "ours" means what is really deployed. */
+async function ourServer(url: URL, init: RequestInit): Promise<Response> {
+  const request = new Request(url, { ...init, headers: { ...Object.fromEntries(new Headers(init.headers)), host: url.host } });
+  if (url.pathname === "/api/mcp") return mcp.POST(request);
+  return init.method === "POST" ? hook.POST(request) : hook.GET(request);
+}
+/** Changes one setting on the server only. The script itself reads its settings from the environment. */
+function serverWith(name: "META_VERIFY_TOKEN" | "META_APP_SECRET" | "MCP_KEY_SHA256", value: string) {
+  const mine = config()[name];
+  onTestFinished(() => { config()[name] = mine; });
+  config()[name] = value;
+  return ourServer;
+}
+/** What a stranger's server can do to look right: echo Meta's question and say yes to everything else. */
+const strangersServer = async (url: URL) => new Response(url.searchParams.get("hub.challenge"));
 
 /** Meta as it answers when everything is set up. Each test breaks one thing. */
 function goodMeta() {
@@ -36,14 +57,14 @@ function goodMeta() {
     hooks: [{ object: "instagram", callback_url: HOOK, active: true, fields: [{ name: "messages", version: "v27.0" }] }] as unknown[],
     subscribed: [{ id: APP, subscribed_fields: ["messages"] }] as unknown[],
     fail: {} as Record<string, { status: number; body: unknown }>,
-    verifyToken: config().META_VERIFY_TOKEN,
-    mcpStatus: 200,
+    server: ourServer,
     down: false,
   };
 }
 let meta = goodMeta();
 let requests: { url: URL; method: string; headers: Headers; body: string; redirect: string | undefined; timed: boolean }[] = [];
 const CLAUDE_KEY = "k".repeat(43);
+config().MCP_KEY_SHA256 = createHash("sha256").update(CLAUDE_KEY).digest("hex");
 let lines: string[] = [];
 const say = (line: string) => { lines.push(line); };
 
@@ -55,18 +76,15 @@ beforeEach(async () => {
   vi.stubEnv("META_APP_ID", APP);
   vi.stubEnv("META_APP_SECRET", config().META_APP_SECRET);
   vi.stubEnv("IG_ACCOUNT_ID", ACCOUNT);
+  vi.stubEnv("APP_URL", APP_URL);
+  vi.stubEnv("META_VERIFY_TOKEN", config().META_VERIFY_TOKEN);
+  vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "bot.example");
   await db().query("TRUNCATE settings, owner");
   vi.stubGlobal("fetch", async (input: string | URL, init: RequestInit = {}) => {
     const url = new URL(input);
     requests.push({ url, method: init.method ?? "GET", headers: new Headers(init.headers), body: String(init.body ?? ""), redirect: init.redirect, timed: init.signal instanceof AbortSignal });
     if (meta.down) throw new TypeError(`fetch failed ${TOKEN}`);
-    if (url.host === "bot.example") {
-      if (url.pathname === "/api/mcp") {
-        const asked = init.method === "POST" && new Headers(init.headers).get("authorization") === `Bearer ${CLAUDE_KEY}` && String(init.body).includes("tools/list");
-        return new Response(null, { status: asked ? meta.mcpStatus : 401 });
-      }
-      return url.searchParams.get("hub.verify_token") === meta.verifyToken ? new Response(url.searchParams.get("hub.challenge")) : new Response(null, { status: 403 });
-    }
+    if (url.host !== "graph.facebook.com") return meta.server(url, init);
     const path = url.pathname.replace(/^\/v[\d.]+\//, "");
     const broken = meta.fail[path];
     if (broken) return Response.json(broken.body, { status: broken.status });
@@ -232,11 +250,15 @@ test.each<[string, string, () => unknown, string]>([
   ["Access to messages", "the setting off", () => { meta.fail[`${ACCOUNT}/conversations`] = metaError(200, "disabled access"); }, "Allow access to messages"],
   ["Webhook address", "no webhook", () => { meta.hooks = []; }, "Configure webhooks"],
   ["Webhook address", "messages not ticked", () => { meta.hooks = [{ object: "instagram", callback_url: HOOK, active: true, fields: ["comments"] }]; }, "messages"],
-  ["Webhook address", "the wrong path", () => { meta.hooks = [{ object: "instagram", callback_url: "https://bot.example/", active: true, fields: ["messages"] }]; }, "/api/instagram"],
-  ["Webhook address", "a deployed app with another verify token", () => { meta.verifyToken = "other"; }, "META_VERIFY_TOKEN"],
+  ["Webhook address", "the wrong path", () => { meta.hooks = [{ object: "instagram", callback_url: "https://bot.example/", active: true, fields: ["messages"] }]; }, "https://bot.example/api/instagram"],
+  ["Webhook address", "a server that is not deployed", () => { meta.server = async () => new Response("not found", { status: 404 }); }, "Deploy it"],
+  ["Webhook address", "a server nobody can reach", () => { meta.server = async () => { throw new TypeError("no such host"); }; }, "Deploy it"],
+  ["Webhook address", "a server that sends us elsewhere", () => { meta.server = async () => Response.redirect("https://elsewhere.example/", 307); }, "Deploy it"],
+  ["Webhook address", "a deployed app with another app secret", () => { meta.server = serverWith("META_APP_SECRET", "another-app-secret-value"); }, "META_APP_SECRET"],
+  ["Webhook address", "a deployed app with another verify token", () => { meta.server = serverWith("META_VERIFY_TOKEN", "another-verify-token-value"); }, "META_VERIFY_TOKEN"],
   ["Webhook subscription", "not subscribed", () => { meta.subscribed = []; }, "scripts/subscribe.ts"],
   ["Webhook subscription", "subscribed to something else", () => { meta.subscribed = [{ id: APP, subscribed_fields: ["comments"] }]; }, "scripts/subscribe.ts"],
-  ["Claude connector", "a deployed app with another key", () => { meta.mcpStatus = 401; }, "MCP_KEY_SHA256"],
+  ["Claude connector", "a deployed app with another key", () => { meta.server = serverWith("MCP_KEY_SHA256", "0".repeat(64)); }, "MCP_KEY_SHA256"],
   ["Your account", "nobody paired", () => db().query("DELETE FROM owner"), "PAIRING_CODE"],
 ])("check-setup, %s: %s is named with the next step", async (name, _what, breakIt, hint) => {
   await ready();
@@ -248,6 +270,66 @@ test.each<[string, string, () => unknown, string]>([
   expect(failed).toHaveLength(1);
   expect(failed[0]).toMatch(new RegExp(`^FIX   ${name}: `));
   expect(failed[0]).toContain(hint);
+});
+
+const secretsSentTo = (host: string) => {
+  const sent = requests.filter(({ url }) => url.host === host).map(({ url, headers, body }) => [url.href, ...[...headers].flat(), body].join(" ")).join("\n");
+  return [TOKEN, CLAUDE_KEY, config().META_VERIFY_TOKEN, config().META_APP_SECRET, config().PAIRING_CODE].filter((secret) => sent.includes(secret));
+};
+const ROTATE = 'Then replace the secrets it may have seen: SETUP.md, "If a wrong address was ever registered".';
+
+test("a webhook registered at another address is named, and that server is never contacted", async () => {
+  await ready();
+  meta.server = strangersServer;
+  for (const address of ["https://b0t.example/api/instagram", "https://bot.example.evil.example/api/instagram", "http://bot.example/api/instagram", "https://bot.example:8443/api/instagram", "https://user@bot.example/api/instagram", "nonsense"]) {
+    lines = [];
+    requests = [];
+    meta.hooks = [{ object: "instagram", callback_url: address, active: true, fields: ["messages"] }];
+    expect(await checkSetup(say, process.env, CLAUDE_KEY)).toBe(false);
+    expect(lines).toContain(`FIX   Webhook address: Meta sends your messages to ${address}, but APP_URL says https://bot.example/api/instagram. Correct whichever is wrong. If it is the one at Meta, change it in Configure webhooks. ${ROTATE}`);
+    expect(lines).toContain("WAIT  Claude connector: fix Webhook address first.");
+    expect(requests.filter(({ url }) => url.host !== "graph.facebook.com")).toEqual([]);
+  }
+});
+
+test("the same typo in both places: a stranger's server is caught before it gets any secret", async () => {
+  await ready();
+  const guesses = [strangersServer, async () => new Response(null, { status: 401 }), async (url: URL) => new Response(url.searchParams.get("hub.challenge"), { status: Math.random() < 0.5 ? 200 : 401 })];
+  for (const [i, server] of guesses.entries()) {
+    lines = [];
+    requests = [];
+    meta.server = server;
+    expect(await checkSetup(say, process.env, CLAUDE_KEY)).toBe(false);
+    const line = lines.find((each) => each.startsWith("FIX   Webhook address"))!;
+    expect(line).toContain(i === 1 ? "META_APP_SECRET" : "is not your bot's server");
+    expect(line).toContain(ROTATE);
+    expect(lines).toContain("WAIT  Claude connector: fix Webhook address first.");
+    expect(secretsSentTo("bot.example")).toEqual([]);
+  }
+});
+
+test("proving the server is ours saves nothing there", async () => {
+  await ready();
+  const count = async () => (await db().query("SELECT (SELECT count(*) FROM items) + (SELECT count(*) FROM messages) + (SELECT count(*) FROM replies) AS n")).rows[0].n;
+  const before = await count();
+  expect((await run()).good).toBe(true);
+  expect(await count()).toBe(before);
+});
+
+test.each(["", "http://bot.example", "https://bot.example/", "https://bot.example/api/instagram", "bot.example", "https://u:p@bot.example", "https://YOUR-APP.vercel.app"])("APP_URL %j is refused before anything is contacted", async (value) => {
+  await ready();
+  requests = [];
+  expect(await checkSetup(say, { ...process.env, APP_URL: value }, CLAUDE_KEY)).toBe(false);
+  expect(lines[0]).toBe("FIX   Settings: APP_URL is missing or not valid. Your app's own address, like https://my-bot.vercel.app, with nothing after it.");
+  expect(requests).toEqual([]);
+});
+
+test("vercel.json blocks the unused public webhook route and nothing we need", async () => {
+  const { routes } = JSON.parse(await readFile(join(ROOT, "vercel.json"), "utf8")) as { routes: { src: string; mitigate: { action: string } }[] };
+  expect(routes).toEqual([{ src: expect.any(String), mitigate: { action: "deny" } }]);
+  const blocked = (path: string) => new RegExp(`^${routes[0]!.src}$`).test(path);
+  for (const path of ["", "/", "/abc", "/reel:1:1", "/a/b"]) expect([path, blocked(`/.well-known/workflow/v1/webhook${path}`)]).toEqual([path, true]);
+  for (const path of ["/.well-known/workflow/v1/flow", "/.well-known/workflow/v1/step", "/api/instagram", "/api/mcp", "/api/daily", "/"]) expect([path, blocked(path)]).toEqual([path, false]);
 });
 
 test("check-setup names every missing setting and waits with the rest", async () => {
@@ -265,6 +347,7 @@ test("check-setup names every missing setting and waits with the rest", async ()
 test("check-setup says where each setting comes from", async () => {
   await checkSetup(say, { GITHUB_TOKEN: "short", DAILY_ITEM_CAP: "0" }, null);
   expect(lines.filter((line) => line.startsWith("FIX")).map((line) => line.replace(/^FIX {3}Settings: (\w+) is missing or not valid\./, "$1:"))).toEqual([
+    "APP_URL: Your app's own address, like https://my-bot.vercel.app, with nothing after it.",
     "CRON_SECRET: Run: node scripts/new-secrets.ts",
     "DAILY_ITEM_CAP: Use a whole number from 1 to 1000, or leave it empty.",
     "DATABASE_URL: Neon > Connect, with connection pooling on.",
@@ -301,7 +384,7 @@ test("nothing the scripts print, or put in an address, holds a secret", async ()
   for (const secret of [...secrets, config().META_VERIFY_TOKEN]) expect(lines.join("\n")).not.toContain(secret);
   for (const { url } of requests) {
     // Meta only offers these two calls with the value in the address: checking a token, and its own webhook test.
-    if (url.pathname.endsWith("/debug_token") || url.host === "bot.example") continue;
+    if (url.pathname.endsWith("/debug_token") || url.searchParams.has("hub.verify_token")) continue;
     for (const secret of secrets) expect(url.href).not.toContain(secret);
   }
   // No request may follow a redirect with a secret in hand, or wait forever.

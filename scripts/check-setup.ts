@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, randomInt } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { parseConfig } from "../src/config.ts";
 import { db } from "../src/db.ts";
@@ -14,6 +14,7 @@ const TWO_WEEKS_MS = 14 * 24 * 60 * 60 * 1000;
 const SECRETS_SCRIPT = "Run: node scripts/new-secrets.ts";
 const WHERE: Record<string, string> = {
   DATABASE_URL: "Neon > Connect, with connection pooling on.",
+  APP_URL: "Your app's own address, like https://my-bot.vercel.app, with nothing after it.",
   META_APP_ID: "App Dashboard > App settings > Basic > App ID.",
   META_APP_SECRET: "App Dashboard > App settings > Basic > App secret.",
   IG_ACCOUNT_ID: `Run this and it tells you the number: ${RUN}save-token.ts`,
@@ -23,7 +24,10 @@ const WHERE: Record<string, string> = {
 };
 
 function badSettings(env: Env): string[] {
-  const bad = /^\d+$/.test(env.META_APP_ID ?? "") ? [] : ["META_APP_ID"];
+  const bad = [
+    ...(/^\d+$/.test(env.META_APP_ID ?? "") ? [] : ["META_APP_ID"]),
+    ...(/^https:\/\/[a-z0-9.-]+$/.test(env.APP_URL ?? "") ? [] : ["APP_URL"]),
+  ];
   try {
     parseConfig(env);
   } catch (error) {
@@ -63,17 +67,46 @@ async function messageAccess(): Promise<string> {
   throw new Stop('off. In the Instagram app, signed in as the bot: Settings > Messages and story replies > Message controls > Connected tools > turn on "Allow access to messages".');
 }
 
-/** The same question Meta asks, so a good answer also proves the deployed app has this verify token. */
+const REPLACE = 'Then replace the secrets it may have seen: SETUP.md, "If a wrong address was ever registered".';
+const PROOFS = 16;
+
+/** Never follows a redirect: whatever is sent is only for this address. Null means there was no answer. */
+const send = (url: URL, init: RequestInit = {}) =>
+  fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(15_000) }).catch(() => null);
+
+/**
+ * Stops unless the server knows the app secret. It gets requests signed rightly or wrongly at random, and only our app
+ * can tell which is which. The signatures give nothing away, and the bot ignores what they are on.
+ */
+async function proveOurs(url: URL): Promise<void> {
+  const rounds = await Promise.all(Array.from({ length: PROOFS }, async () => {
+    const right = randomInt(2) === 1;
+    const body = JSON.stringify({ object: "setup_check", nonce: randomBytes(16).toString("hex") });
+    const signature = createHmac("sha256", right ? process.env.META_APP_SECRET! : randomBytes(32)).update(body).digest("hex");
+    const answer = await send(url, { method: "POST", body, headers: { "content-type": "application/json", "x-hub-signature-256": `sha256=${signature}` } });
+    return { right, status: answer?.status };
+  }));
+  if (rounds.some(({ status }) => status !== 200 && status !== 401)) throw new Stop(`${url.host} did not answer as the bot does. Deploy it, then run this again.`);
+  if (rounds.every(({ right, status }) => right === (status === 200))) return;
+  if (rounds.every(({ status }) => status === 401)) {
+    throw new Stop(`${url.host} refuses your META_APP_SECRET. If that is your address, copy the value from .env.local to it and deploy again. If it is not, correct APP_URL and the address in Configure webhooks. ${REPLACE}`);
+  }
+  throw new Stop(`${url.host} is not your bot's server. Correct APP_URL and the address in Configure webhooks. ${REPLACE}`);
+}
+
+/** Nothing is sent until the address is the one you wrote down, and nothing secret until the server has proved itself. */
 async function webhook(): Promise<string> {
-  const address = await webhookAddress();
-  const set = "In the App Dashboard, open Configure webhooks: enter https://YOUR-APP/api/instagram and META_VERIFY_TOKEN, and subscribe to messages.";
-  if (!address) throw new Stop(`not set up. ${set}`);
-  const url = URL.parse(address);
-  if (url?.protocol !== "https:" || url.pathname !== "/api/instagram") throw new Stop(`the address has to end in /api/instagram. ${set}`);
-  url.search = new URLSearchParams({ "hub.mode": "subscribe", "hub.challenge": "12345", "hub.verify_token": process.env.META_VERIFY_TOKEN ?? "" }).toString();
-  const answer = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15_000) }).then((response) => response.text(), () => "");
-  if (answer !== "12345") throw new Stop(`${url.host} did not answer correctly. Check that it is deployed, and that META_VERIFY_TOKEN there is the same as in .env.local, then deploy again.`);
-  return `Meta sends messages to ${url.host}, and it answers`;
+  const ours = new URL("/api/instagram", process.env.APP_URL);
+  const registered = await webhookAddress();
+  if (!registered) throw new Stop(`not set up. In the App Dashboard, open Configure webhooks: enter ${ours.href} and META_VERIFY_TOKEN, and subscribe to messages.`);
+  if (registered !== ours.href) {
+    throw new Stop(`Meta sends your messages to ${registered}, but APP_URL says ${ours.href}. Correct whichever is wrong. If it is the one at Meta, change it in Configure webhooks. ${REPLACE}`);
+  }
+  await proveOurs(ours);
+  const question = new URL(ours);
+  question.search = new URLSearchParams({ "hub.mode": "subscribe", "hub.challenge": "12345", "hub.verify_token": process.env.META_VERIFY_TOKEN! }).toString();
+  if (await (await send(question))?.text() !== "12345") throw new Stop(`${ours.host} has a different META_VERIFY_TOKEN than .env.local. Copy it there and deploy again.`);
+  return `Meta sends messages to ${ours.host}, and it is your bot`;
 }
 
 async function subscription(): Promise<string> {
@@ -81,13 +114,14 @@ async function subscription(): Promise<string> {
   throw new Stop(`off. Run: ${RUN}subscribe.ts`);
 }
 
+/** Only runs after the webhook check, which proves that this address is ours. */
 async function connector(key: string | null): Promise<string> {
   if (!key) return `not tested, because ${KEY_FILE} is not here`;
-  const url = new URL("/api/mcp", (await webhookAddress())!);
-  const answer = await fetch(url, {
-    method: "POST", redirect: "manual", signal: AbortSignal.timeout(15_000), body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  const url = new URL("/api/mcp", process.env.APP_URL);
+  const answer = await send(url, {
+    method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
     headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
-  }).catch(() => null);
+  });
   if (answer?.status !== 200) throw new Stop("the deployed app refused your key. Check that MCP_KEY_SHA256 there is the same as in .env.local, then deploy again.");
   return `ready at ${url.href}`;
 }
