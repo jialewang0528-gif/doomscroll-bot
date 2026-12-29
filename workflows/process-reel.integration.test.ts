@@ -89,6 +89,17 @@ describe("what he hears, and when", () => {
     expect(speech()).toEqual([SLOW, "Saved: Try acme/tool"]);
   });
 
+  test("a notice that Meta takes its time with still comes before the answer", async () => {
+    process.env.SLOW_NOTICE_MS = "100";
+    world.onEffect = async ({ url, body, when }) => {
+      if (when !== "before" || !url) return;
+      const seconds = body.includes("Got it.") ? 1.5 : isGemini(url) && body.includes('"type":"video"') ? 0.6 : 0;
+      await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+    };
+    await run(await addItem());
+    expect(speech()).toEqual([SLOW, "Saved: Try acme/tool"]);
+  });
+
   test("Google being busy for a while is announced once, however often it is asked", async () => {
     let asked = 0;
     process.env.SLOW_NOTICE_MS = "100";
@@ -143,6 +154,15 @@ describe("what he hears, and when", () => {
     expect(speech()).toEqual([]);
   });
 
+  test("a run that died after answering from the caption keeps that reading", async () => {
+    const id = await addItem();
+    await db().query("UPDATE items SET attempt = 2, partial = true, analysis = $2 WHERE id = $1", [id, JSON.stringify({ ...READING, title: "From the caption" })]);
+    await db().query("INSERT INTO replies (reply_key) VALUES ($1)", [`item:${id}:1`]);
+    await run(id, 2);
+    expect(await readItem(id)).toMatchObject({ status: "ready", partial: true, analysis: { title: "From the caption" } });
+    expect(speech()).toEqual([]);
+  });
+
   test("a run that died after the notice does not send it again, but does answer", async () => {
     readSlowly(1500);
     const id = await addItem();
@@ -163,6 +183,14 @@ describe("tries are counted by kind", () => {
     const id = await addItem({ caption: null });
     await run(id);
     expect(await readItem(id)).toMatchObject({ status: "ready" });
+  });
+
+  test("a reading that cannot be saved is paid for three times at most", async () => {
+    world.onEffect = async ({ when, body }) => { if (when === "before" && body.includes("SET analysis = $3")) throw new Error("connection refused"); };
+    const id = await addItem();
+    await run(id);
+    expect(world.asks.filter((ask) => ask.includes('"type":"video"'))).toHaveLength(3);
+    expect(await readItem(id)).toMatchObject({ status: "ready", partial: true });
   });
 
   test("a failed GitHub lookup does not repeat the paid searches", async () => {

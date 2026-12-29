@@ -9,7 +9,7 @@ import { db } from "../src/db.ts";
 import { addItem, createWorld, geminiAnswer, isGemini, OWNER_ID, READING, readItem, resetDatabase, VIDEO_URL, type World } from "./world.fixture.ts";
 
 type Effect = { index: number; when: "before" | "after"; what: string };
-type Life = { child: ChildProcess; effects: number; kills: number; shouldKill: (effect: Effect) => boolean };
+type Life = { child: ChildProcess; effects: number; kills: number; shouldKill: (effect: Effect) => boolean | Promise<boolean> };
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 
@@ -32,7 +32,7 @@ export function killableRuns() {
       const { item, when, what } = JSON.parse(body.toString()) as { item: string; when: Effect["when"]; what: string };
       const life = lives.get(item)!;
       if (when === "before") life.effects++;
-      if (!life.shouldKill({ index: life.effects - 1, when, what })) return response.end();
+      if (!(await life.shouldKill({ index: life.effects - 1, when, what }))) return response.end();
       life.kills++;
       life.child.kill("SIGKILL");
       return undefined;
@@ -59,13 +59,16 @@ export function killableRuns() {
     server.close();
   });
 
+  const searches = () => world.asks.filter((ask) => ask.includes("google_search")).length;
+
   /** Starts processes until one gets to the end. Returns what the item cost and how it ended. */
-  async function live(shouldKill: (effect: Effect) => boolean, fields: Parameters<typeof addItem>[0] = {}) {
+  async function live(shouldKill: Life["shouldKill"], fields: Parameters<typeof addItem>[0] = {}) {
     const tag = `Reel ${crypto.randomUUID().slice(0, 8)}`;
     world.override = (url, body) => {
       const caption = /Reel [\da-f]{8}/.exec(body)?.[0];
       return isGemini(url) && caption && url.href !== VIDEO_URL ? geminiAnswer({ ...READING, title: caption }) : null;
     };
+    const searchesBefore = searches();
     const id = await addItem({ caption: tag, ...fields });
     const life = { effects: 0, kills: 0, shouldKill } as Life;
     lives.set(id, life);
@@ -88,6 +91,7 @@ export function killableRuns() {
     return {
       item: (await readItem(id))!, effects: life.effects, kills: life.kills,
       videoReads: paid.filter((ask) => ask.includes('"type":"video"')).length,
+      searches: searches() - searchesBefore,
       answers: world.messages.filter(({ to, text }) => to === OWNER_ID && text.includes(tag)).map(({ text }) => text),
       claims: (await db().query("SELECT 1 FROM replies WHERE reply_key = $1", [`item:${id}:1`])).rowCount,
       videosLeft: [...world.blobs.keys()].filter((path) => path.includes(id)),

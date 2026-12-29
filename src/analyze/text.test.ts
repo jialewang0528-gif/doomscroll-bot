@@ -32,6 +32,7 @@ test.each([
   ["\u4f60\u597d\u3002\u518d\u89c1", "\u4f60\u597d\u3002\u518d\u89c1"],
   ["C\u00f3mo hacer tortilla espa\u00f1ola", "C\u00f3mo hacer tortilla espa\u00f1ola"],
   ["https://evil.com", "your reel"],
+  ["a\u3164b \u2764\ufe0f c\u034f\u2800d", "ab \u2764 cd"],
   ["", "your reel"],
 ])("title %j becomes %j", (input, expected) => expect(replyTitle(input)).toBe(expected));
 
