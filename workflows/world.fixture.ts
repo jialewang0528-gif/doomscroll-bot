@@ -11,7 +11,7 @@ export const READING = {
   title: "Try acme/tool", summary: "It shows a tool.", speech: "you need this tool", onScreenText: "github.com/acme/tool",
   steps: ["clone it"], mentions: [{ name: "Cursor", kind: "tool", urlSeen: null }],
 };
-const REPO = {
+export const REPO = {
   full_name: "acme/tool", name: "tool", owner: { login: "acme" }, description: "d", stargazers_count: 5000, forks_count: 300, created_at: "2020-01-01T00:00:00Z",
   pushed_at: "2026-12-01T00:00:00Z", license: { spdx_id: "MIT" }, archived: false, fork: false,
 };

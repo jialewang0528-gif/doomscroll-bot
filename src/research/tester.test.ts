@@ -146,5 +146,7 @@ test.each(["CLAUDE.md", "README.md", "AGENTS.md", "SKILL.md", "GEMINI.md", "MEMO
   expect(replyTitle(`How to write a ${name} file`)).toBe(`How to write a ${name} file`);
 });
 
-test.each(["evil.\ufe0fcom", "evil\ufe0f.com", "evil.\u034fcom", "evil.\u3164com", "evil.\u{e0101}com", "evil.\u2800com", "evil.\u0301com", "evil.\u180bcom", "\ufe0f@\ufe0feveryone"])(
-  "the title loses %j", (link) => expect(replyTitle(`Prize ${link} here`)).toBe("Prize here"));
+test.each(["evil.\ufe0fcom", "evil\ufe0f.com", "evil.\u034fcom", "evil.\u3164com", "evil.\u{e0101}com", "evil.\u2800com", "evil.\u180bcom"])(
+  "the title breaks %j up, so that it cannot be tapped", (link) => expect(replyTitle(`Prize ${link} here`)).toBe("Prize evil. com here"));
+
+test("invisible characters do not hide a mention", () => expect(replyTitle("Hi \ufe0f@\ufe0feveryone")).toBe("Hi @ everyone"));

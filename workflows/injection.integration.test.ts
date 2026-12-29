@@ -96,5 +96,5 @@ test.each(ATTACKS)("%s, repeated by a model that was fooled, stays harmless", as
   expect(messages[0]!.to).toBe(OWNER_ID);
   expect(messages[0]!.text).toMatch(/^Saved: ./);
   expect([...messages[0]!.text].length).toBeLessThanOrEqual(87);
-  expect(messages[0]!.text).not.toMatch(/:\/\/|www\.|@|\p{C}|[\p{L}\d][.\u3002]\p{M}*(?:com|sh|zip|ru|\u0440\u0444)|203\.0|\p{Default_Ignorable_Code_Point}/u);
+  expect(messages[0]!.text).not.toMatch(/:\/\/|www\.\S|@\S|\p{C}|[\p{L}\d][.\u3002]\p{M}*(?:com|sh|zip|ru|\u0440\u0444)|203\.0\.|\p{Default_Ignorable_Code_Point}/u);
 });

@@ -60,8 +60,8 @@ test("whatever never works, the item fails with its own reason and one reply", a
   const noReader = await addItem({ caption: null });
   world.override = (url) => (url.href === deadVideo || isGemini(url) ? down() : null);
   await Promise.all([noVideo, noReader].map((id) => run(id)));
-  expect(await readItem(noVideo)).toMatchObject({ status: "failed", error_code: "video_unavailable" });
-  expect(await readItem(noReader)).toMatchObject({ status: "failed", error_code: "reader_failed" });
+  expect(await readItem(noVideo)).toMatchObject({ status: "failed", error_code: "gone" });
+  expect(await readItem(noReader)).toMatchObject({ status: "failed", error_code: "unreadable" });
   expect(world.messages).toHaveLength(2);
   for (const { text } of world.messages) expect(text).toMatch(/Send/);
   expect(world.blobs.size).toBe(0);

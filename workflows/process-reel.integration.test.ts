@@ -3,8 +3,10 @@ import { getHookByToken } from "workflow/api";
 import { db } from "../src/db.ts";
 import { restartStuck, startWaiting } from "../src/ingest/daily.ts";
 import { videoPath } from "../src/media/store.ts";
+import { saveToken } from "../src/instagram/token.ts";
 import { startProcessing } from "../src/start.ts";
-import { addItem, countEffects, createWorld, decidesReply, down, finish, geminiAnswer, isGemini, OWNER_ID, READING, readItem, resetDatabase, run, startOver, VIDEO_URL, type World } from "./world.fixture.ts";
+import { finish as finishEnding } from "./stages.ts";
+import { addItem, countEffects, createWorld, decidesReply, down, finish, geminiAnswer, isGemini, OWNER_ID, READING, readItem, REPO, resetDatabase, run, startOver, VIDEO_URL, type World } from "./world.fixture.ts";
 
 let world: World;
 let logs: string[];
@@ -49,6 +51,13 @@ describe("a normal reel", () => {
   });
 });
 
+/** What intake does when he sends the reel again: a new round, with nothing left of the last one. */
+const sendAgain = (id: string) => db().query(
+  `UPDATE items SET status = 'received', attempt = attempt + 1, round = round + 1, error_code = NULL, analysis = NULL, research = NULL,
+     partial = false, search_text = '' WHERE id = $1`, [id]);
+/** What the daily job does with a run that died. */
+const restart = (id: string) => db().query("UPDATE items SET status = 'received', attempt = attempt + 1 WHERE id = $1", [id]);
+
 describe("what he hears, and when", () => {
   const speech = () => world.messages.map(({ text }) => text);
 
@@ -81,7 +90,7 @@ describe("what he hears, and when", () => {
     process.env.SLOW_NOTICE_MS = "100";
     world.onEffect = async ({ url, body, when }) => { if (when === "before" && url && isGemini(url) && body.includes('"type":"video"')) await new Promise((resolve) => setTimeout(resolve, milliseconds)); };
   }
-  const SLOW = "Got it. Reading is slow right now, I'll message you when it's done.";
+  const SLOW = "Got it. Reading is slow right now, I'll message you as each reel is done.";
 
   test("a slow reading is announced once, before the answer", async () => {
     readSlowly(2500);
@@ -107,6 +116,19 @@ describe("what he hears, and when", () => {
     world.override = (url) => (isGemini(url) && asked++ < 4 ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429 }) : null);
     await run(await addItem());
     expect(speech()).toEqual([SLOW, "Saved: Try acme/tool"]);
+  });
+
+  test("five slow reels at once get one notice, and later ones none for ten minutes", async () => {
+    readSlowly(1500);
+    const five = await Promise.all(Array.from({ length: 5 }, () => addItem()));
+    await Promise.all(five.map((id) => run(id)));
+    await run(await addItem());
+    expect(speech().filter((text) => text === SLOW)).toHaveLength(1);
+    expect(speech()[0]).toBe(SLOW);
+    await db().query("UPDATE replies SET claimed_at = now() - interval '11 minutes'");
+    await run(await addItem());
+    expect(speech().filter((text) => text === SLOW)).toHaveLength(2);
+    expect(speech()).toHaveLength(9);
   });
 
   test("an unsend during a slow reading stops the notice and the answer", async () => {
@@ -139,9 +161,73 @@ describe("what he hears, and when", () => {
     await db().query("UPDATE items SET kind = CASE WHEN id = $1 THEN 'ig_post' ELSE 'image' END", [post]);
     await run(post);
     await run(photo);
-    expect(await readItem(post)).toMatchObject({ status: "ready", partial: true, analysis: { speech: READING.speech, summary: expect.stringMatching(/^It shows a tool\. \(Only one image/) } });
-    expect(await readItem(photo)).toMatchObject({ status: "ready", partial: false, analysis: { summary: READING.summary } });
+    expect(await readItem(post)).toMatchObject({ status: "ready", partial: true, error_code: "one_image", analysis: { speech: READING.speech, summary: READING.summary } });
+    expect(await readItem(photo)).toMatchObject({ status: "ready", partial: false, error_code: null, analysis: { summary: READING.summary } });
     expect(speech()).toEqual(["Saved one image: Try acme/tool\nIf the post has more slides, send me screenshots of them.", "Saved: Try acme/tool"]);
+  });
+
+  /** Runs the item in a process that is dead from the moment that `isLast` is true. Nothing it does later gets through. */
+  async function dieAfter(id: string, attempt: number, isLast: (effect: { url: URL | null; body: string }) => boolean) {
+    let dead = false;
+    world.onEffect = async ({ url, body, when }) => {
+      if (dead) throw new Error("dead");
+      dead = when === "after" && isLast({ url, body });
+    };
+    await run(id, attempt);
+    world.onEffect = null;
+  }
+
+  test.each(["second", "third", "second and third"])("answered, died, and then the %s attempt never begins: one Saved in total", async (lost) => {
+    const id = await addItem();
+    await dieAfter(id, 1, ({ url }) => url?.hostname === "graph.facebook.com");
+    for (const [attempt, name] of [[2, "second"], [3, "third"]] as const) {
+      await restart(id);
+      if (!lost.includes(name)) await dieAfter(id, attempt, ({ body }) => body.includes("SET status = 'processing'"));
+    }
+    await finishEnding(id, 3, "internal");
+    expect(speech()).toEqual(["Saved: Try acme/tool"]);
+    expect(await readItem(id)).toMatchObject({ status: "ready", partial: false, analysis: { title: READING.title } });
+  });
+
+  test("sending the reel again after an answer gives a second answer", async () => {
+    const id = await addItem();
+    await run(id);
+    await sendAgain(id);
+    await run(id, 2);
+    expect(speech()).toEqual(["Saved: Try acme/tool", "Saved: Try acme/tool"]);
+  });
+
+  test.each<[string, string | null, string]>([
+    ["failed", null, "That video is over 100 MB, too big for me. Send me a screen recording of the part you want."],
+    ["partial", "A caption", "Saved, but only from its caption: A caption\nThe video is over 100 MB. Send a screen recording of the part you want."],
+  ])("a %s reel whose answer got lost is answered later with the real reason", async (_name, caption, text) => {
+    // Too large for the reader without sending 100 MB through the test.
+    world.override = (url) => (isGemini(url) ? new Response("", { status: 401 }) : url.hostname === "graph.facebook.com" ? down() : null);
+    const id = await addItem({ caption });
+    await db().query("UPDATE items SET status = 'processing' WHERE id = $1", [id]);
+    await db().query("DELETE FROM settings");
+    await finishEnding(id, 1, "too_large");
+    expect(speech()).toEqual([]);
+    world.override = () => null;
+    await saveToken("test-instagram-token-value", null);
+    const { rows } = await db().query("SELECT coalesce(error_code, 'internal') AS error FROM items WHERE id = $1", [id]);
+    await finishEnding(id, 1, (rows[0] as { error: "internal" }).error);
+    expect(speech()).toEqual([text]);
+  });
+
+  test("what was said can be searched before research is done, and what was found before the ending", async () => {
+    const searchable = async (words: string) => (await db().query("SELECT 1 FROM items WHERE status = 'processing' AND search @@ plainto_tsquery('english', $1)", [words])).rowCount;
+    world.override = (url, body) => (isGemini(url) && body.includes('"type":"video"') ? geminiAnswer({ ...READING, onScreenText: "", mentions: [{ name: "tool", kind: "github_repo", urlSeen: null }] }) : url.pathname === "/search/repositories" ? Response.json({ items: [{ ...REPO, full_name: "zebra/tool", owner: { login: "zebra" } }] }) : null);
+    let found: number | null = null;
+    let named: number | null = null;
+    const id = await addItem();
+    world.onEffect = async ({ url, when, body }) => {
+      if (when !== "before" || !url) return;
+      if (url.hostname === "api.github.com") found ??= await searchable("need this tool");
+      if (isGemini(url) && body.includes('"howToUse"')) named = await searchable("zebra");
+    };
+    await run(id);
+    expect([found, named]).toEqual([1, 1]);
   });
 
   test("a run that died after answering is finished without a second answer or notice", async () => {
@@ -331,7 +417,7 @@ describe("an unsend or a newer attempt midway", () => {
     await run(id);
     expect(await readItem(id)).toMatchObject({ status: "ready", attempt: 2, partial: false, blob_path: null });
     expect(world.messages).toHaveLength(1);
-    expect((await db().query("SELECT reply_key FROM replies")).rows).toEqual([{ reply_key: `item:${id}:2` }]);
+    expect((await db().query("SELECT reply_key FROM replies")).rows).toEqual([{ reply_key: `item:${id}:1` }]);
     expect(world.blobs.size).toBe(0);
   });
 
@@ -344,22 +430,23 @@ describe("an unsend or a newer attempt midway", () => {
     expect(await readItem(id)).toMatchObject({ status: "failed", error_code: "internal", analysis: null });
   });
 
-  test("a new attempt reads the video if the last one only got the caption, and keeps a full reading", async () => {
-    const readBefore = JSON.stringify({ ...READING, title: "From before" });
-    for (const [partial, title] of [[true, READING.title], [false, "From before"]] as const) {
+  test("a restarted run keeps what the dead one had read, all of it or only the caption", async () => {
+    const before = JSON.stringify({ ...READING, title: "From before" });
+    for (const why of [null, "page"]) {
       const id = await addItem();
-      await db().query("UPDATE items SET attempt = 2, status = 'received', partial = $2, analysis = $3, search_text = CASE WHEN $2 THEN 'an ending' ELSE '' END WHERE id = $1", [id, partial, readBefore]);
+      await db().query("UPDATE items SET attempt = 2, partial = $2, error_code = $3, analysis = $4 WHERE id = $1", [id, why !== null, why, before]);
       await run(id, 2);
-      expect(await readItem(id)).toMatchObject({ status: "ready", partial: false, analysis: { title } });
+      expect(await readItem(id)).toMatchObject({ status: "ready", partial: why !== null, error_code: why, analysis: { title: "From before" } });
     }
+    expect(world.asks.filter((ask) => ask.includes('"type":"video"'))).toHaveLength(0);
   });
 
-  test("a new attempt after a failure runs and replies once more", async () => {
+  test("sending a reel again after a failure runs and replies once more", async () => {
     world.override = (url) => (url.href === VIDEO_URL ? new Response("", { status: 404 }) : null);
     const id = await addItem({ caption: null });
     await run(id);
     world.override = () => null;
-    await db().query("UPDATE items SET attempt = 2, status = 'received', error_code = NULL WHERE id = $1", [id]);
+    await sendAgain(id);
     await run(id, 2);
     expect(await readItem(id)).toMatchObject({ status: "ready", partial: false });
     expect(world.messages.map(({ text }) => text)).toEqual([expect.stringMatching(/^Instagram wouldn't give me that one/), "Saved: Try acme/tool"]);
@@ -397,14 +484,14 @@ describe("when only part of it can be read", () => {
     const item = await readItem(id);
     expect(item).toMatchObject({ status: "ready", partial: true, analysis: { summary: "First line github.com/acme/tool\nmore" } });
     expect(item!.research!.findings[0]!.webSummary).toContain("Not checked");
-    expect(world.messages[0]!.text).toBe("Saved, but only from its caption: First line\nI couldn't read the video. Send it again, or send a screen recording.");
+    expect(world.messages[0]!.text).toBe("Saved, but only from its caption: First line github. com/acme/tool\nI couldn't read the video. Send it again, or send a screen recording.");
   });
 
   test("garbage from the reader is tried three times, then given up", async () => {
     world.override = (url) => (isGemini(url) ? geminiAnswer("not json") : null);
     const id = await addItem({ caption: null });
     await run(id);
-    expect(await readItem(id)).toMatchObject({ status: "failed", error_code: "reader_failed" });
+    expect(await readItem(id)).toMatchObject({ status: "failed", error_code: "unreadable" });
     expect(world.asks).toHaveLength(3);
   });
 

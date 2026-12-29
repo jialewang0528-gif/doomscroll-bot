@@ -156,6 +156,15 @@ describe("researching a whole reel", () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 
+  test("findings from an older version that ordered things differently still belong to their own names", async () => {
+    const reel = analysis({ mentions: ["Alpha", "Beta", "Gamma"].map((name) => ({ name, kind: "tool" as const, urlSeen: null })) });
+    const old = (mention: string) => ({ mention, match: "likely" as const, repos: [], webSummary: `About ${mention}.`, sources: ["https://a.dev/"] });
+    const fetchFn = world({ gemini: gemini("About Beta.", ["https://b.dev/"]) });
+    const { findings } = await findAll(reel, null, { fetchFn, known: [old("Gamma"), old("Alpha"), old("Removed")] });
+    expect(findings.map(({ mention, webSummary }) => [mention, webSummary])).toEqual([["Alpha", "About Alpha."], ["Beta", "About Beta."], ["Gamma", "About Gamma."]]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
   test.each([[429, "rate_limit_exceeded"], [429, "quota_exceeded"], [403, "permission_denied"], [400, "invalid_request"]])(
     "a search refused with %i %s is a gap at once, and is never asked for again", async (status, code) => {
       const reel = analysis({ mentions: [{ name: "Cursor", kind: "tool", urlSeen: null }] });

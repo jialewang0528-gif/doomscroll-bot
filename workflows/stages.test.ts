@@ -1,14 +1,14 @@
 import { describe, expect, test } from "vitest";
-import { Analysis as AnalysisSchema, type Analysis } from "../src/types.ts";
-import { ERROR_CODES, FAILED, whyFrom, type Why } from "./reasons.ts";
+import { Analysis as AnalysisSchema, type Analysis, type ErrorCode } from "../src/types.ts";
+import { FAILED, reasonFor } from "./reasons.ts";
 import { asFailure, replyText, searchText } from "./stages.ts";
 
 describe("what the owner reads", () => {
-  const full = { failed: false, partial: false, oneImage: false, title: "A title" };
-  const [failed, partial] = [{ ...full, failed: true, title: "" }, { ...full, partial: true }];
-  const reasons = Object.keys(FAILED) as Why[];
+  const full = { failed: false, title: "A title", why: null };
+  const failed = { ...full, failed: true, title: "" };
+  const reasons = Object.keys(FAILED) as ErrorCode[];
 
-  test.each<[Why, string]>([
+  test.each<[ErrorCode, string]>([
     ["link", "I can't read pasted links. Share the reel to me from inside Instagram instead."],
     ["page", "Instagram gave me only a link to that one, with no caption. Send me a screen recording of it."],
     ["gone", "Instagram wouldn't give me that one, and it had no caption. Send me a screen recording of it."],
@@ -16,19 +16,19 @@ describe("what the owner reads", () => {
     ["quota", "I've used up today's reading limit. Send it again tomorrow."],
     ["unreadable", "I couldn't read that one. Send it again to retry, or send a screen recording."],
     ["internal", "Something broke on my side. Send it again to retry."],
-  ])("a failure: %s", (why, text) => expect(replyText(failed, why)).toBe(text));
+  ])("a failure: %s", (why, text) => expect(replyText({ ...failed, why })).toBe(text));
 
-  test.each<[Why, string]>([
+  test.each<[ErrorCode, string]>([
     ["page", "Saved, but only from its caption: A title\nInstagram gave me just a link. Send a screen recording for the rest."],
     ["too_large", "Saved, but only from its caption: A title\nThe video is over 100 MB. Send a screen recording of the part you want."],
     ["quota", "Saved, but only from its caption: A title\nToday's reading limit is used up. Send it again tomorrow for the rest."],
-  ])("a partial reading: %s", (why, text) => expect(replyText(partial, why)).toBe(text));
+  ])("a partial reading: %s", (why, text) => expect(replyText({ ...full, why })).toBe(text));
 
   test("every one is short and says what to do next", () => {
-    expect(replyText(full, null)).toBe("Saved: A title");
-    expect(replyText({ ...partial, oneImage: true }, null)).toBe("Saved one image: A title\nIf the post has more slides, send me screenshots of them.");
+    expect(replyText(full)).toBe("Saved: A title");
+    expect(replyText({ ...full, why: "one_image" })).toBe("Saved one image: A title\nIf the post has more slides, send me screenshots of them.");
     for (const why of reasons) {
-      for (const text of [replyText(failed, why), replyText(partial, why)]) {
+      for (const text of [replyText({ ...failed, why }), replyText({ ...full, why })]) {
         expect(text.length).toBeLessThan(130);
         expect(text).toMatch(/\b[Ss]end\b|Share/);
       }
@@ -36,11 +36,8 @@ describe("what the owner reads", () => {
   });
 });
 
-test.each([["video_too_large", "too_large", "video_too_large"], ["media_http_404", "gone", "video_unavailable"], ["gemini_blocked", "unreadable", "reader_failed"], ["gemini_quota", "quota", "reader_failed"], ["database_unreachable", "internal", "internal"], ["killed", "internal", "internal"]])(
-  "the failure %s is told as %s and stored as %s", (code, why, stored) => {
-    expect(whyFrom(code)).toBe(why);
-    expect(ERROR_CODES[whyFrom(code)]).toBe(stored);
-  });
+test.each([["video_too_large", "too_large"], ["media_http_404", "gone"], ["gemini_blocked", "unreadable"], ["gemini_quota", "quota"], ["database_unreachable", "internal"], ["killed", "internal"]])(
+  "the failure %s is stored as %s", (code, reason) => expect(reasonFor(code)).toBe(reason));
 
 test("our own errors become codes, and only an unreachable database is waited for", () => {
   const secret = "postgres://user:password@host";

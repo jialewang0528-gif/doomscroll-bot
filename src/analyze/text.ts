@@ -33,23 +33,20 @@ export const isKnownName = (word: string) => KNOWN_SITES.has(word.toLowerCase())
 const UNSPACED = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\u3001\u3008-\u301b`;
 const WORD = new RegExp(`[^\\s${UNSPACED}]+`, "gu");
 
-/** What may stay of one word: all of it, the name without its ending, or nothing. */
-function withoutLink(word: string): string {
-  if (word.includes("@")) return "";
+/** Every word stays, but cannot be tapped: "main. py", "evil. com/free". */
+function unlinked(word: string): string {
   if (!hasAddress(word)) return word;
-  const [, before, core, after] = /^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/su.exec(word)!;
-  if (isKnownName(core!)) return word;
-  // "Krea.ai" is how a product is written, and "Krea" is still its name. "krea.ai" is how a link is written.
-  const product = /^(\p{Lu}[\p{L}\p{N}-]*)\.\p{L}+$/u.exec(core!);
-  return product ? `${before}${product[1]}${after}` : "";
+  if (isKnownName(word.replace(/^[^\p{L}\p{N}]{1,5}|[^\p{L}\p{N}]{1,5}$/gu, ""))) return word;
+  return word.replace(/[\w+.-]{0,20}:\/\//g, "").replace(/(?<=\S)([.\u3002])(?=[\p{L}\p{N}\p{M}])/gu, "$1 ");
 }
 
 /** A title written by a stranger, made safe to send in a DM: one line, nothing clickable, no hidden characters. */
 export function replyTitle(title: string): string {
   const text = visible(title)
-    .replace(WORD, withoutLink)
-    // Between two such scripts there are no words to judge, so a dot that could join a name is taken out.
-    .replace(new RegExp(`(?<=[${UNSPACED}])\\.(?=\\p{L})`, "gu"), " ")
+    .replace(WORD, unlinked)
+    .replace(/@(?=\S)/gu, "@ ")
+    // Between two such scripts there are no words to judge, so any dot that could join a name is broken up.
+    .replace(new RegExp(`(?<=[${UNSPACED}])\\.(?=\\p{L})`, "gu"), ". ")
     .replace(/\s+/gu, " ").trim();
   const letters = [...text];
   if (letters.length === 0) return "your reel";

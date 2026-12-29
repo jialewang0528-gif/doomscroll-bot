@@ -1,6 +1,7 @@
 import { sleep } from "workflow";
 import { DATABASE_ONLY, EXTRAS, KILLED, nextWait, READING, SLOW_AFTER_SECONDS, type Failed } from "./schedule.ts";
-import { whyFrom, type Why } from "./reasons.ts";
+import type { ErrorCode } from "../src/types.ts";
+import { reasonFor } from "./reasons.ts";
 import { cleanUp, explain, finish, readCaptionOnly, readVideo, reply, research, sayItIsSlow, tryOnce, type Outcome, type Reading } from "./stages.ts";
 
 /**
@@ -15,11 +16,11 @@ export async function processReel(itemId: string, attempt: number): Promise<void
   const reading = await readAndSayIfSlow(itemId, attempt);
   if (reading.saved) {
     // He hears back now. Research goes on without him.
-    await persist(EXTRAS, () => replyStep(itemId, attempt, reading.why));
+    await persist(EXTRAS, () => replyStep(itemId, attempt));
     await persist(EXTRAS, () => researchStep(itemId, attempt));
     await persist(EXTRAS, () => explainStep(itemId, attempt));
   }
-  await persist(DATABASE_ONLY, () => finishStep(itemId, attempt, reading.why));
+  await persist(DATABASE_ONLY, () => finishStep(itemId, attempt, reading.why ?? "internal"));
   await persist(READING, () => cleanUpStep(itemId, attempt));
 }
 
@@ -51,10 +52,11 @@ async function readAndSayIfSlow(itemId: string, attempt: number): Promise<Readin
 
 async function read(itemId: string, attempt: number): Promise<Reading> {
   const video = await persist(READING, (tries) => readVideoStep(itemId, attempt, tries));
-  const reading: Reading = "result" in video ? video.result : { saved: false, why: whyFrom(video.failed.code) };
-  if (reading.saved || !reading.why) return reading;
-  const caption = await persist(EXTRAS, () => readCaptionStep(itemId, attempt));
-  return { saved: "result" in caption && caption.result, why: reading.why };
+  const reading: Reading = "result" in video ? video.result : { saved: false, why: reasonFor(video.failed.code) };
+  const { saved, why } = reading;
+  if (saved || !why) return reading;
+  const caption = await persist(EXTRAS, () => readCaptionStep(itemId, attempt, why));
+  return { saved: "result" in caption && caption.result, why };
 }
 
 async function readVideoStep(itemId: string, attempt: number, tries: number): Promise<Outcome<Reading>> {
@@ -62,9 +64,9 @@ async function readVideoStep(itemId: string, attempt: number, tries: number): Pr
   return tryOnce("read", itemId, () => readVideo(itemId, attempt, tries === 0));
 }
 
-async function readCaptionStep(itemId: string, attempt: number): Promise<Outcome<boolean>> {
+async function readCaptionStep(itemId: string, attempt: number, why: ErrorCode): Promise<Outcome<boolean>> {
   "use step";
-  return tryOnce("caption", itemId, () => readCaptionOnly(itemId, attempt));
+  return tryOnce("caption", itemId, () => readCaptionOnly(itemId, attempt, why));
 }
 
 async function slowStep(itemId: string, attempt: number): Promise<Outcome<void>> {
@@ -72,9 +74,9 @@ async function slowStep(itemId: string, attempt: number): Promise<Outcome<void>>
   return tryOnce("slow_notice", itemId, () => sayItIsSlow(itemId, attempt));
 }
 
-async function replyStep(itemId: string, attempt: number, why: Why | null): Promise<Outcome<void>> {
+async function replyStep(itemId: string, attempt: number): Promise<Outcome<void>> {
   "use step";
-  return tryOnce("reply", itemId, () => reply(itemId, attempt, why));
+  return tryOnce("reply", itemId, () => reply(itemId, attempt));
 }
 
 async function researchStep(itemId: string, attempt: number): Promise<Outcome<void>> {
@@ -87,9 +89,9 @@ async function explainStep(itemId: string, attempt: number): Promise<Outcome<voi
   return tryOnce("explain", itemId, () => explain(itemId, attempt));
 }
 
-async function finishStep(itemId: string, attempt: number, why: Why | null): Promise<Outcome<void>> {
+async function finishStep(itemId: string, attempt: number, problem: ErrorCode): Promise<Outcome<void>> {
   "use step";
-  return tryOnce("finish", itemId, () => finish(itemId, attempt, why));
+  return tryOnce("finish", itemId, () => finish(itemId, attempt, problem));
 }
 
 async function cleanUpStep(itemId: string, attempt: number): Promise<Outcome<void>> {

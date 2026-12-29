@@ -12,7 +12,7 @@ const history = fc.record({
   source: fc.constantFrom<string | null>(VIDEO_URL, VIDEO_URL, VIDEO_URL, null, "https://www.instagram.com/reel/x/"),
   faults: fc.array(fc.record({
     at: fc.nat({ max: 35 }),
-    kind: fc.constantFrom("crash before", "crash after", "unsend", "newer attempt", "start again"),
+    kind: fc.constantFrom("crash before", "crash after", "unsend", "restart", "send again", "start again"),
   }), { maxLength: 4 }),
   /** Requests each service refuses before it works again. 99 is longer than any schedule. */
   outages: fc.record({ gemini: outage(1, 9, 99), storage: outage(2, 99), github: outage(2, 99), meta: outage(2, 99) }),
@@ -36,10 +36,18 @@ async function live(world: World, plan: History): Promise<void> {
 
   const id = await addItem({ caption: plan.caption, sourceUrl: plan.source });
   let attempt = 1;
+  let round = 1;
   let unsent = false;
   let claimsAllowed = 0;
   let decided = 0;
   const claims = async () => (await db().query("SELECT 1 FROM replies")).rowCount!;
+  const next = async (when: string, change: string, rounds: number) => {
+    const moved = await db().query(`UPDATE items SET status = 'received', ${change} WHERE id = $1 AND (${when})`, [id]);
+    if (moved.rowCount === 0) return;
+    attempt++;
+    round += rounds;
+    await startProcessing(id, attempt);
+  };
   const act: Record<string, () => Promise<void>> = {
     "unsend": async () => {
       if (unsent) return;
@@ -47,18 +55,16 @@ async function live(world: World, plan: History): Promise<void> {
       unsent = true;
       claimsAllowed = Math.max(await claims(), decided);
     },
-    // What the daily job and a second share do. Neither touches an item that is ready.
-    "newer attempt": async () => {
-      const moved = await db().query("UPDATE items SET attempt = attempt + 1, status = 'received', error_code = NULL WHERE id = $1 AND status IN ('processing', 'failed')", [id]);
-      if (moved.rowCount === 0) return;
-      attempt++;
-      await startProcessing(id, attempt);
-    },
+    // What the daily job does with a run that seems dead.
+    "restart": () => next("status = 'processing'", "attempt = attempt + 1", 0),
+    // What a second share does, once it is worth reading again.
+    "send again": () => next("status = 'failed' OR partial", `attempt = attempt + 1, round = round + 1, error_code = NULL, analysis = NULL,
+      research = NULL, partial = false, search_text = ''`, 1),
     "start again": () => startProcessing(id, attempt),
   };
   const faults = [...plan.faults];
   world.onEffect = async ({ index, when, inTransaction, body }) => {
-    if (when === "after" && decidesReply(body)) decided = attempt;
+    if (when === "after" && decidesReply(body)) decided = round;
     const next = faults.findIndex(({ at, kind }) => index >= at && (kind.startsWith("crash") ? kind === `crash ${when}` : when === "after" && !inTransaction));
     if (next < 0) return;
     const [{ kind }] = faults.splice(next, 1) as [History["faults"][number]];
@@ -83,11 +89,12 @@ async function live(world: World, plan: History): Promise<void> {
   expect(["ready", "failed"], "ending").toContain(item!.status);
   expect(item!.attempt).toBe(attempt);
   expect(item!.blob_path).toBeNull();
-  expect(item!.error_code === null, "a reason exactly when it failed").toBe(item!.status === "ready");
+  expect(item!.error_code === null, "a reason exactly when something is missing").toBe(item!.status === "ready" && !item!.partial);
   if (plan.caption) expect(item!.status, "a caption is never lost").toBe("ready");
   if (item!.status === "ready") expect(item!.analysis!.title).not.toBe("");
   const keys = (await db().query<{ reply_key: string }>("SELECT reply_key FROM replies")).rows.map((row) => row.reply_key);
-  expect(keys, "the last attempt answers").toContain(`item:${id}:${attempt}`);
+  expect(keys.filter((key) => key.startsWith("item:")).length, "one answer per round").toBeLessThanOrEqual(round);
+  expect(keys, "the last round is answered").toContain(`item:${id}:${round}`);
 }
 
 /** Runs random histories, more of them with HISTORIES=100. On a failure fast-check prints the seed and the smallest history it found. */

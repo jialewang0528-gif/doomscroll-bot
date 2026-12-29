@@ -8,13 +8,13 @@ import { fetchMedia } from "../src/media/fetch.ts";
 import { deleteVideo, loadVideo, saveVideo, videoPath } from "../src/media/store.ts";
 import { findAll, howToUseGap, notChecked, targetsIn, writeHowToUse, type Finding } from "../src/research/research.ts";
 import { Analysis, Research, type ErrorCode, type IncomingItem, type ItemStatus } from "../src/types.ts";
-import { ERROR_CODES, FAILED, PARTIAL, type Why } from "./reasons.ts";
+import { FAILED, PARTIAL } from "./reasons.ts";
 import type { Failed } from "./schedule.ts";
 
 export type Outcome<T> = { result: T } | { failed: Failed };
 
 /** `why` says what is missing. Not saved and no reason means this run no longer owns the item. */
-export type Reading = { saved: boolean; why: Why | null };
+export type Reading = { saved: boolean; why: ErrorCode | null };
 const NOT_MINE: Reading = { saved: false, why: null };
 const COMPLETE: Reading = { saved: true, why: null };
 
@@ -46,27 +46,12 @@ const WORK = `kind, source_url AS "sourceUrl", caption, partial, analysis, resea
 
 /**
  * Takes the item for this attempt. The video's path is recorded before the video exists, so a crash can never
- * leave one that nothing points to.
- *
- * A text to search is only there once an item had its ending. So a partial item with one was sent again, and is read
- * again. A reading without one belongs to a run that died, and is kept. If that run had already said "Saved", its claim
- * moves on to this attempt, in the same statement, so he is not told twice.
+ * leave one that nothing points to. A reading that a dead run left behind is still there, and is kept.
  */
 async function begin(itemId: string, attempt: number): Promise<Work | null> {
-  const sentAgain = "partial AND search_text <> ''";
   const { rows } = await db().query<Work>(
-    `WITH mine AS (
-       SELECT id, status, search_text = '' AND analysis IS NOT NULL AS restarted FROM items
-       WHERE id = $1 AND attempt = $2 AND status IN ('received', 'processing') FOR UPDATE
-     ), told AS (
-       INSERT INTO replies (reply_key) SELECT 'item:' || id || ':' || $2 FROM mine
-       WHERE status = 'received' AND restarted
-         AND EXISTS (SELECT 1 FROM replies WHERE reply_key = 'item:' || id || ':' || $2 - 1)
-     )
-     UPDATE items SET status = 'processing', updated_at = now(), blob_path = $3, search_text = '',
-       analysis = CASE WHEN ${sentAgain} THEN NULL ELSE analysis END,
-       research = CASE WHEN ${sentAgain} THEN NULL ELSE research END
-     FROM mine WHERE items.id = mine.id RETURNING ${WORK}`,
+    `UPDATE items SET status = 'processing', updated_at = now(), blob_path = $3
+     WHERE id = $1 AND attempt = $2 AND status IN ('received', 'processing') RETURNING ${WORK}`,
     [itemId, attempt, videoPath(itemId, attempt)],
   );
   return rows[0] ?? null;
@@ -78,18 +63,22 @@ async function loadMine(itemId: string, attempt: number): Promise<Work | null> {
   return rows[0] ?? null;
 }
 
-/** False if this run no longer owns the item, and then nothing was written. */
-async function saveMine(itemId: string, attempt: number, column: "analysis" | "research", value: Analysis | Research, partial?: boolean): Promise<boolean> {
+/**
+ * `why` says what is missing, or is null for all of it. It stays in the row, so an answer that is sent later is right
+ * too. The reel can be searched from here on. Returns false if this run no longer owns the item, and then nothing was
+ * written. Google has been paid by now, so a database that is away counts as a paid try and not as an outage.
+ */
+async function saveReading(itemId: string, attempt: number, item: Work, analysis: Analysis, why: ErrorCode | null): Promise<boolean> {
   const { rowCount } = await db().query(
-    `UPDATE items SET ${column} = $3, partial = coalesce($4, partial), updated_at = now() WHERE ${MINE}`,
-    [itemId, attempt, JSON.stringify(value), partial ?? null],
-  );
+    `UPDATE items SET analysis = $3, partial = $4, error_code = $5, search_text = $6, updated_at = now() WHERE ${MINE}`,
+    [itemId, attempt, JSON.stringify(analysis), why !== null, why, searchText(analysis, item.caption, null)],
+  ).catch(() => { throw new Failure("reading_not_saved", "again"); });
   return rowCount === 1;
 }
 
-/** Google has been paid by now, so a database that is away counts as a paid try and not as an outage. */
-async function savePaid(itemId: string, attempt: number, analysis: Analysis, partial: boolean): Promise<boolean> {
-  return saveMine(itemId, attempt, "analysis", analysis, partial).catch(() => { throw new Failure("reading_not_saved", "again"); });
+async function saveResearch(itemId: string, attempt: number, { analysis, caption }: Work, research: Research): Promise<void> {
+  await db().query(`UPDATE items SET research = $3, search_text = $4, updated_at = now() WHERE ${MINE}`,
+    [itemId, attempt, JSON.stringify(research), searchText(analysis!, caption, research)]);
 }
 
 /** Reads the video while a copy is being saved. The copy is only for retries, because Meta's address stops working. */
@@ -108,24 +97,19 @@ export async function readVideo(itemId: string, attempt: number, firstTry: boole
     const analysis = await readMedia(media, item.caption);
     // Instagram may pass on a post with several slides as a single image, and nothing in the message says so.
     const maybeMore = item.kind === "ig_post" && media.type.startsWith("image/");
-    const mine = await savePaid(itemId, attempt, maybeMore ? withSlideNote(analysis) : analysis, maybeMore);
+    const mine = await saveReading(itemId, attempt, item, analysis, maybeMore ? "one_image" : null);
     return mine ? COMPLETE : NOT_MINE;
   } finally {
     await saved;
   }
 }
 
-const SLIDE_NOTE = " (Only one image of this post arrived. If it has more slides, they were not read.)";
-function withSlideNote(analysis: Analysis): Analysis {
-  return { ...analysis, summary: storable(analysis.summary, 2000 - SLIDE_NOTE.length) + SLIDE_NOTE };
-}
-
-/** Used when there is no video to read. Returns whether anything was saved. */
-export async function readCaptionOnly(itemId: string, attempt: number): Promise<boolean> {
+/** Used when there is no video to read, and `why` says why not. Returns whether anything was saved. */
+export async function readCaptionOnly(itemId: string, attempt: number, why: ErrorCode = "internal"): Promise<boolean> {
   const item = await loadMine(itemId, attempt);
   if (item?.analysis) return true;
   if (!item?.caption?.trim()) return false;
-  return savePaid(itemId, attempt, await readCaption(item.caption), true);
+  return saveReading(itemId, attempt, item, await readCaption(item.caption), why);
 }
 
 /** Each finding is saved as soon as it is there, so neither a retry nor a killed process pays for it twice. */
@@ -135,7 +119,7 @@ export async function research(itemId: string, attempt: number): Promise<void> {
   let saves: Promise<unknown> = Promise.resolve();
   const save = (findings: Finding[]) => {
     const now = { findings: [...findings], howToUse: null };
-    saves = saves.then(() => saveMine(itemId, attempt, "research", now));
+    saves = saves.then(() => saveResearch(itemId, attempt, item, now));
   };
   const { failure } = await findAll(item.analysis, item.caption, { known: item.research?.findings ?? [], onFound: save });
   await saves;
@@ -146,7 +130,7 @@ export async function explain(itemId: string, attempt: number): Promise<void> {
   const item = await loadMine(itemId, attempt);
   if (!item?.research || item.research.howToUse) return;
   const howToUse = await writeHowToUse(item.research.findings);
-  if (howToUse) await saveMine(itemId, attempt, "research", { ...item.research, howToUse });
+  if (howToUse) await saveResearch(itemId, attempt, item, { ...item.research, howToUse });
 }
 
 /** Postgres refuses a search index over 1 MB. The worst text we could build at this length makes 0.6 MB. */
@@ -183,48 +167,54 @@ async function settle(itemId: string, attempt: number, problem: ErrorCode): Prom
     const checked = item.research ?? (targets.length > 0 ? { findings: notChecked(targets), howToUse: null } : null);
     const found = checked && { ...checked, howToUse: checked.howToUse ?? howToUseGap(checked.findings) };
     await client.query(
-      `UPDATE items SET status = 'ready', error_code = NULL, analysis = $2, research = $3, partial = $4, search_text = $5, updated_at = now() WHERE id = $1`,
-      [itemId, JSON.stringify(analysis), found && JSON.stringify(found), item.partial || !item.analysis, searchText(analysis, item.caption, found)],
+      `UPDATE items SET status = 'ready', analysis = $2, research = $3, partial = $4, error_code = coalesce(error_code, $5), search_text = $6,
+         updated_at = now() WHERE id = $1`,
+      [itemId, JSON.stringify(analysis), found && JSON.stringify(found), item.partial || !item.analysis, item.analysis ? null : problem,
+        searchText(analysis, item.caption, found)],
     );
   });
 }
 
-type Ending = { failed: boolean; partial: boolean; oneImage: boolean; title: string };
-export function replyText({ failed, partial, oneImage, title }: Ending, why: Why | null): string {
+type Ending = { failed: boolean; title: string; why: ErrorCode | null };
+export function replyText({ failed, title, why }: Ending): string {
   if (failed) return FAILED[why ?? "internal"];
-  if (oneImage) return `Saved one image: ${replyTitle(title)}\nIf the post has more slides, send me screenshots of them.`;
-  if (partial) return `Saved, but only from its caption: ${replyTitle(title)}\n${PARTIAL[why ?? "internal"]}`;
-  return `Saved: ${replyTitle(title)}`;
+  if (!why) return `Saved: ${replyTitle(title)}`;
+  return `${why === "one_image" ? "Saved one image" : "Saved, but only from its caption"}: ${replyTitle(title)}\n${PARTIAL[why]}`;
 }
 
-/** Gives the ending and the answer. The daily job calls it too, for a run that died, and knows only the stored code. */
-export async function finish(itemId: string, attempt: number, why: Why | ErrorCode | null): Promise<void> {
-  const known = why && why in FAILED ? (why as Why) : "internal";
-  await settle(itemId, attempt, ERROR_CODES[known]);
-  await reply(itemId, attempt, known);
+/** Gives the ending and the answer. The daily job calls it too, for a run that died and for an answer that got lost. */
+export async function finish(itemId: string, attempt: number, problem: ErrorCode): Promise<void> {
+  await settle(itemId, attempt, problem);
+  await reply(itemId, attempt);
 }
 
 /**
- * Answers as soon as there is a reading or a failure, once per attempt. The recipient is always the paired owner from
- * our own table, never anything from the reel.
+ * Answers as soon as there is a reading or a failure. The key belongs to the round, which only he can start, so no
+ * crash or restart makes him hear the same thing twice. The recipient is always the paired owner from our own table,
+ * never anything from the reel.
  */
-export async function reply(itemId: string, attempt: number, why: Why | null): Promise<void> {
-  const { rows } = await db().query<Ending & { owner: string }>(
-    `SELECT status = 'failed' AS failed, partial, coalesce(analysis->>'title', '') AS title, owner.sender_id AS owner,
-       coalesce(right(analysis->>'summary', length($3)) = $3, false) AS "oneImage"
+export async function reply(itemId: string, attempt: number): Promise<void> {
+  const { rows } = await db().query<Ending & { round: number; owner: string }>(
+    `SELECT round, status = 'failed' AS failed, coalesce(analysis->>'title', '') AS title, error_code AS why, owner.sender_id AS owner
      FROM items CROSS JOIN owner
-     WHERE id = $1 AND attempt = $2 AND (status IN ('ready', 'failed') OR status = 'processing' AND analysis IS NOT NULL)`, [itemId, attempt, SLIDE_NOTE]);
-  if (rows[0]) await sendReply(`item:${itemId}:${attempt}`, rows[0].owner, replyText(rows[0], why));
+     WHERE id = $1 AND attempt = $2 AND (status IN ('ready', 'failed') OR status = 'processing' AND analysis IS NOT NULL)`, [itemId, attempt]);
+  if (rows[0]) await sendReply(`item:${itemId}:${rows[0].round}`, rows[0].owner, replyText(rows[0]));
 }
 
-/** Not when there is something to answer with, and not again while he is still waiting for the answer to the last one. */
+/**
+ * Not when there is something to answer with, once per round, and for all reels together at most once in ten minutes.
+ * The number in the key is how many went out before: runs that ask at the same moment count the same, so only one of
+ * them gets the key.
+ */
 export async function sayItIsSlow(itemId: string, attempt: number): Promise<void> {
-  const claimed = (kind: string) => `EXISTS (SELECT 1 FROM replies WHERE reply_key = '${kind}:' || items.id || ':' || try)`;
-  const { rows } = await db().query<{ owner: string }>(
-    `SELECT owner.sender_id AS owner FROM items CROSS JOIN owner
-     WHERE id = $1 AND attempt = $2 AND status IN ('received', 'processing') AND analysis IS NULL
-       AND NOT EXISTS (SELECT 1 FROM generate_series(1, attempt) AS try WHERE ${claimed("slow")} AND NOT ${claimed("item")})`, [itemId, attempt]);
-  if (rows[0]) await sendReply(`slow:${itemId}:${attempt}`, rows[0].owner, "Got it. Reading is slow right now, I'll message you when it's done.");
+  const { rows } = await db().query<{ before: number; owner: string }>(
+    `WITH first AS (
+       INSERT INTO replies (reply_key) SELECT 'slow:' || id || ':' || round FROM items
+       WHERE id = $1 AND attempt = $2 AND status IN ('received', 'processing') AND analysis IS NULL
+       ON CONFLICT DO NOTHING RETURNING 1
+     ), sent AS (SELECT count(*)::int AS before, max(claimed_at) AS last FROM replies WHERE starts_with(reply_key, 'slow-notice:'))
+     SELECT before, owner.sender_id AS owner FROM first, sent, owner WHERE last IS NULL OR last < now() - interval '10 minutes'`, [itemId, attempt]);
+  if (rows[0]) await sendReply(`slow-notice:${rows[0].before}`, rows[0].owner, "Got it. Reading is slow right now, I'll message you as each reel is done.");
 }
 
 /** Always runs, also after an unsend. The path is worked out again because the row may be gone. */

@@ -53,10 +53,16 @@ type FindOptions = Options & { known?: Finding[]; onFound?: (findings: Finding[]
  * gap. `failure` is set if trying again could fill one.
  */
 export async function findAll(analysis: Analysis, caption: string | null, options: FindOptions = {}): Promise<{ findings: Finding[]; failure: Failure | null }> {
-  const { known = [], onFound } = options;
+  const { onFound } = options;
+  const known = [...(options.known ?? [])];
   const targets = targetsIn(analysis, caption);
   const writtenText = `${analysis.onScreenText}\n${caption ?? ""}`;
-  const findings = targets.map((target, i) => known[i] ?? (i < MAX_LOOKUPS ? notChecked([target])[0]! : gap(target.mention, "Not checked: this reel named too many things.")));
+  // By name, because a newer version of this code may put the targets in another order.
+  const keep = ({ mention }: Target) => {
+    const at = known.findIndex((finding) => finding.mention === mention);
+    return at < 0 ? undefined : known.splice(at, 1)[0];
+  };
+  const findings = targets.map((target, i) => keep(target) ?? (i < MAX_LOOKUPS ? notChecked([target])[0]! : gap(target.mention, "Not checked: this reel named too many things.")));
   let failure: Failure | null = null;
   await Promise.all(targets.map(async (target, i) => {
     if (findings[i]!.webSummary !== FAILED_LOOKUP) return;

@@ -67,9 +67,10 @@ export type Research = z.infer<typeof Research>;
 
 export type ItemStatus = "received" | "processing" | "ready" | "failed";
 
-export type ErrorCode =
-  | "video_unavailable"
-  | "video_too_large"
-  | "reader_failed"
-  | "storage_failed"
-  | "internal";
+/**
+ * Why a reel was not read in full, as stored in `items.error_code`. Set when it failed and when it is partial.
+ * link: he pasted a link. page: Instagram passed on only a link. gone: Instagram refused the video.
+ * one_image: a post arrived as a single image, and may have more slides. With any other reason, a partial item has
+ * only what the caption says.
+ */
+export type ErrorCode = "link" | "page" | "gone" | "too_large" | "one_image" | "quota" | "unreadable" | "internal";

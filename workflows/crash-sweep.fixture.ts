@@ -22,8 +22,8 @@ function serveLargeVideo(world: World): void {
 const PATHS: Record<string, Path> = {
   "a normal reel": { expected: { status: "ready", partial: false, error_code: null, research: { howToUse: "Follow its README." } } },
   "a large video": { prepare: serveLargeVideo, expected: { status: "ready", partial: false } },
-  "only a caption": { item: { sourceUrl: null }, expected: { status: "ready", partial: true, error_code: null } },
-  "nothing to read": { item: { sourceUrl: null, caption: null }, expected: { status: "failed", error_code: "video_unavailable" } },
+  "only a caption": { item: { sourceUrl: null }, expected: { status: "ready", partial: true, error_code: "page" } },
+  "nothing to read": { item: { sourceUrl: null, caption: null }, expected: { status: "failed", error_code: "page" } },
 };
 
 export function crashSweep(path: string, when: "before" | "after"): void {
