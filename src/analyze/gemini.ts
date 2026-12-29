@@ -9,8 +9,10 @@ import { storable } from "./text.ts";
 /** The best one first. Google overloads its models one at a time, so the others stand by. All are on the free tier. */
 export const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"];
 export const GEMINI_MODEL = GEMINI_MODELS[0]!;
-/** After this long without an answer the next model is asked too, and the first answer wins. */
-const HEAD_START_MS = 10_000;
+/** After this long without an answer the next model is asked too, and the first answer wins. A working one needs about 2 seconds for text. */
+const HEAD_START_MS = 3000;
+/** Watching takes longer. */
+const MEDIA_HEAD_START_MS = 6000;
 /** Without media an answer takes seconds, and he is waiting for it. */
 const CAPTION_TIMEOUT_MS = 30_000;
 const API = "https://generativelanguage.googleapis.com";
@@ -201,6 +203,7 @@ async function analyze(media: Content[], caption: string | null, signal?: AbortS
     system: SYSTEM,
     input: [...media, { type: "text", text: `Caption, as JSON data: ${JSON.stringify({ caption: caption?.slice(0, 10_000) ?? null })}\nDescribe this post.` }],
     schema: ANALYSIS_SCHEMA,
+    ...(media.length > 0 && { headStartMs: MEDIA_HEAD_START_MS }),
     ...(signal && { signal }),
     ...(fetchFn && { fetchFn }),
   });

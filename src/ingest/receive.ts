@@ -11,8 +11,8 @@ import { safeCode } from "./safe-code.ts";
 export type Reply = Line & { to: string };
 export type StartRun = (itemId: string, attempt: number) => Promise<void>;
 
-/** `complete` means every event is saved and started. Anything less has to be delivered again. */
-export type Received = { replies: Reply[]; complete: boolean };
+/** `complete` comes later than the replies. It means every event is saved and started. Anything less has to be delivered again. */
+export type Received = { replies: Reply[]; complete: Promise<boolean> };
 
 type Saved = { runs: Run[]; replies: Line[]; complete: boolean };
 type TextEvent = Extract<IncomingEvent, { type: "text" }>;
@@ -29,18 +29,18 @@ export async function receive(events: IncomingEvent[], start: StartRun): Promise
   const owner = await ownerId();
   if (!owner || !events.some((event) => event.senderId === owner)) {
     if (events.length > 0) console.warn(owner ? "webhook_not_from_owner" : "webhook_not_paired");
-    return { replies: [], complete: true };
+    return { replies: [], complete: Promise.resolve(true) };
   }
   // The code itself is never stored, even when the owner repeats it.
   const mine = events.filter((event) => event.senderId === owner && !codes.includes(event));
   const saved = await saveOrSplit(mine, Date.now() + SPLIT_FOR_MS);
-  const started = await startAll(saved.runs, start);
+  const started = startAll(saved.runs, start);
   if (codes.some((event) => event.senderId === owner)) {
     // One per pairing, not one ever: after unpairing, the new owner has to hear it too.
     const { rows } = await db().query<{ since: string }>("SELECT floor(extract(epoch FROM paired_at) * 1000)::text AS since FROM owner");
     saved.replies.push({ key: `paired:${rows[0]?.since}`, text: "Paired. Share a reel with me and I'll read it for Claude." });
   }
-  return { replies: saved.replies.map((reply) => ({ ...reply, to: owner })), complete: saved.complete && started };
+  return { replies: saved.replies.map((reply) => ({ ...reply, to: owner })), complete: started.then((all) => all && saved.complete) };
 }
 
 export async function ownerId(): Promise<string | null> {

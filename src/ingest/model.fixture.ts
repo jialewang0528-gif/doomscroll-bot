@@ -69,7 +69,8 @@ async function finish(itemId: string, attempt: number) {
 }
 
 async function deliverReal(real: Real, events: unknown[], faults: Fault[], diesBeforeReplying = false): Promise<boolean> {
-  const { replies, complete } = await receive(parseEvents(delivery(...events), ACCOUNT), starter(real, faults));
+  const { replies, complete: completing } = await receive(parseEvents(delivery(...events), ACCOUNT), starter(real, faults));
+  const complete = await completing;
   if (!diesBeforeReplying) await sendAll(replies);
   return complete;
 }
@@ -134,6 +135,8 @@ function deliverModel(model: Model, messages: Message[], faults: Fault[], diesBe
   }
   const { ok, held } = admitAndStart(model, [...waiting], faults);
   if (held.size > 0) reply("limit", "limit");
+  // Nothing more than the caption will ever come of a page, so the answer does not wait for the run.
+  for (const [key, item] of waiting) if (key.startsWith("ig:") && !held.has(key)) reply(answerOf(item), "answer");
   return ok;
 }
 
@@ -309,7 +312,7 @@ async function compare(model: Model, real: Real) {
 function kinds(texts: Iterable<string>): string[] {
   const known: [RegExp, string][] = [
     [/^I can't read that kind of message\. Share the reel/, "unreadable"], [/^Already saved, but only from its caption: .+\. Send a screen/, "already partial"],
-    [/^Already saved: .+\. Ask Claude about it\.$/, "already"], [/^Saved, but I've hit today's limit\./, "limit"], [/^the answer$/, "answer"],
+    [/^Already saved: .+\. Ask Claude about it\.$/, "already"], [/^Saved, but I've hit today's limit\./, "limit"], [/^the answer$|^Saved, but only from its caption: Page\nInstagram gave me just a link\./, "answer"],
   ];
   return [...texts].map((text) => known.find(([shape]) => shape.test(text))?.[1] ?? `unexpected: ${text}`).sort();
 }

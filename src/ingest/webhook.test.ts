@@ -6,11 +6,11 @@ import { everyRow, items, reset } from "./testkit.fixture.ts";
 const { startProcessing, sendReply, later } = vi.hoisted(() => ({
   startProcessing: vi.fn<(itemId: string, attempt: number) => Promise<void>>(),
   sendReply: vi.fn<(key: string, to: string, text: string) => Promise<void>>(),
-  later: [] as (() => Promise<void>)[],
+  later: [] as Promise<void>[],
 }));
 vi.mock("../start.ts", () => ({ startProcessing }));
 vi.mock("../instagram/send.ts", () => ({ sendReply }));
-vi.mock("next/server", () => ({ after: (work: () => Promise<void>) => void later.push(work) }));
+vi.mock("next/server", () => ({ after: (work: Promise<void>) => void later.push(work) }));
 const { GET, POST, maxDuration } = await import("../../app/api/instagram/route.ts");
 
 const logs = (["log", "warn", "error", "info"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
@@ -59,7 +59,7 @@ test("when nothing can be saved, the reply work ends quietly instead of printing
   const response = await send(dm("m1", { text: "hi" })).finally(() => db().query("ALTER TABLE hidden RENAME TO owner"));
   expect(response.status).toBe(500);
   expect(later).toHaveLength(1);
-  await expect(later[0]!()).resolves.toBeUndefined();
+  await expect(later[0]!).resolves.toBeUndefined();
 });
 
 test("500 before Meta's five seconds when a start hangs", async () => {
@@ -77,14 +77,14 @@ test("a reply still goes out, once, when the answer to Meta came too late", asyn
   startProcessing.mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
   const late = [dm("m2", { attachments: [reel("1"), reel("2")] }, { at: T0 + 1000 })];
   expect((await send(...late)).status).toBe(500);
-  const replying = Promise.all(later.map((work) => work()));
+  const replying = Promise.all(later);
   release();
   await replying;
   expect(sendReply.mock.calls.map(([key]) => key)).toEqual([expect.stringMatching(/^already:m2:/)]);
   startProcessing.mockResolvedValue();
   later.length = 0;
   expect((await send(...late)).status).toBe(200);
-  await Promise.all(later.map((work) => work()));
+  await Promise.all(later);
   // Worked out again in case we had died, under the same key, which sendReply sends only once.
   expect(new Set(sendReply.mock.calls.map(([key]) => key)).size).toBe(1);
 }, 10_000);
@@ -104,7 +104,7 @@ test("a stranger gets a plain 200 and no trace", async () => {
   expect((await send(dm("m1", { text: "hi", attachments: [reel("1")] }, { from: STRANGER }))).status).toBe(200);
   expect(await everyRow()).toEqual(before);
   expect(startProcessing).not.toHaveBeenCalled();
-  await Promise.all(later.map((work) => work()));
+  await Promise.all(later);
   expect(sendReply).not.toHaveBeenCalled();
 });
 
@@ -134,11 +134,25 @@ test("a shared reel with a bare-number ID keeps every digit", async () => {
   expect((await items())[0].content_key).toBe("media:18139494541428835");
 });
 
-test("replies go out after the answer, and a reply problem never turns into a retry", async () => {
+test("a page is answered as soon as it is saved, while its run is still being started", async () => {
+  startProcessing.mockImplementation(() => new Promise(() => {}));
+  const page = { type: "ig_reel", payload: { title: "First line\nmore", url: "https://www.instagram.com/reel/ABC123/" } };
+  const answered = send(dm("m1", { attachments: [page] }));
+  await vi.waitFor(() => expect(sendReply).toHaveBeenCalledTimes(1), { timeout: 2000 });
+  const [item] = (await db().query("SELECT id, status FROM items")).rows;
+  expect(sendReply.mock.calls[0]).toEqual([`item:${item.id}:1`, OWNER, expect.stringMatching(/^Saved, but only from its caption: First line\n/)]);
+  expect((await answered).status).toBe(500);
+});
+
+test("a reply that hangs does not hold up the answer to Meta", async () => {
+  sendReply.mockImplementation(() => new Promise(() => {}));
+  expect((await send(dm("m1", { is_unsupported: true }))).status).toBe(200);
+});
+
+test("a reply problem never turns into a retry", async () => {
   sendReply.mockRejectedValue(new Error("db down"));
   expect((await send(dm("m1", { is_unsupported: true }), dm("m2", { is_unsupported: true }))).status).toBe(200);
-  expect(sendReply).not.toHaveBeenCalled();
-  await Promise.all(later.map((work) => work()));
+  await Promise.all(later);
   expect(sendReply.mock.calls.map(([key, to]) => [key, to])).toEqual([["unreadable:m1", OWNER], ["unreadable:m2", OWNER]]);
 });
 

@@ -1,3 +1,4 @@
+import { replyTitle } from "../src/analyze/text.ts";
 import type { ErrorCode } from "../src/types.ts";
 
 export function reasonFor(code: string): ErrorCode {
@@ -30,3 +31,10 @@ export const PARTIAL: Record<ErrorCode, string> = {
   unreadable: "I couldn't read the video. Send it again, or send a screen recording.",
   internal: "Something broke on my side. Send it again for the rest.",
 };
+
+export type Ending = { failed: boolean; title: string; why: ErrorCode | null };
+export function replyText({ failed, title, why }: Ending): string {
+  if (failed) return FAILED[why ?? "internal"];
+  if (!why) return `Saved: ${replyTitle(title)}`;
+  return `${why === "one_image" ? "Saved one image" : "Saved, but only from its caption"}: ${replyTitle(title)}\n${PARTIAL[why]}`;
+}

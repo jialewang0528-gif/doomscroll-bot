@@ -13,7 +13,7 @@ const { startProcessing, sent } = vi.hoisted(() => ({
 }));
 vi.mock("../start.ts", () => ({ startProcessing }));
 vi.mock("../instagram/send.ts", () => ({ sendReply: async (key: string) => void (sent.includes(key) || sent.push(key)) }));
-vi.mock("next/server", () => ({ after: (work: () => Promise<void>) => void work() }));
+vi.mock("next/server", () => ({ after: (work: Promise<void>) => void work }));
 const { POST } = await import("../../app/api/instagram/route.ts");
 
 const errors = vi.spyOn(console, "error").mockImplementation(() => {});

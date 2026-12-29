@@ -32,7 +32,7 @@ export const items = async () => (await db().query("SELECT * FROM items ORDER BY
 /** Like the route: replies when everything is saved and started, an error when Meta has to deliver again. */
 export async function deliver(start: StartRun, ...messaging: unknown[]): Promise<Reply[]> {
   const { replies, complete } = await receive(parseEvents(delivery(...messaging), ACCOUNT), start);
-  if (!complete) throw new Error("receive_incomplete");
+  if (!(await complete)) throw new Error("receive_incomplete");
   return replies;
 }
 

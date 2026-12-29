@@ -59,8 +59,9 @@ async function handle(request: Request): Promise<number> {
   const received = receive(events, startProcessing);
   // Registered before waiting: if the answer comes too late, the saving still finishes and its replies still go out.
   // A redelivery would not bring them back, because by then the message is known.
-  after(() => received.then(({ replies }) => sendAll(replies), () => {}));
-  return (await received).complete ? 200 : 500;
+  // The replies go out at once, while the runs are still being started.
+  after(received.then(({ replies, complete }) => Promise.all([sendAll(replies), complete]), () => {}));
+  return (await (await received).complete) ? 200 : 500;
 }
 
 async function sendAll(replies: Reply[]): Promise<void> {

@@ -39,10 +39,11 @@ Other developers report an mp4 on Meta's CDN for some reels, so both are handled
 - If it is only a page link: do NOT scrape. Save the caption, research from it, and mark the item partial.
 - Other official routes were tried for that reel and gave no video: the message by its id, the conversation list, oEmbed (needs
   Meta's review) and business discovery (needs another permission, and the creator's name).
+- Such a reel is answered as soon as it is saved, because nothing more than its caption will come. The caption is read after that.
 - `post_without_media` in the log lists the names of the fields that came with such a post, so a change would show.
 
 ## When Google is overloaded
-- Every question goes to the best model first. If it fails, or is silent for 10 seconds, the next one is asked too. The first answer wins.
+- Every question goes to the best model first. If it fails, or is silent for 3 seconds (6 for a video), the next one is asked too. The first answer wins.
 - If no model answers, the owner gets the caption as it is, and it is read properly later the same day.
 
 ## Which Meta API

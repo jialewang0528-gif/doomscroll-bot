@@ -2,7 +2,8 @@ import { describe, expect, test, vi } from "vitest";
 import { db } from "../src/db.ts";
 import { Analysis as AnalysisSchema, type Analysis, type ErrorCode } from "../src/types.ts";
 import { FAILED, reasonFor } from "./reasons.ts";
-import { asFailure, replyText, research, searchText, tryOnce } from "./stages.ts";
+import { replyText } from "./reasons.ts";
+import { asFailure, research, searchText, tryOnce } from "./stages.ts";
 
 describe("what the owner reads", () => {
   const full = { failed: false, title: "A title", why: null };

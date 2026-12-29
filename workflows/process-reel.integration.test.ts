@@ -94,6 +94,15 @@ describe("what he hears, and when", () => {
   }
   const SLOW = "Got it. Reading is slow right now, I'll message you as each reel is done.";
 
+  test("a reel that he was already answered about is not called slow, and not answered again", async () => {
+    readSlowly(1000);
+    const id = await addItem();
+    await db().query("INSERT INTO replies (reply_key) VALUES ($1)", [`item:${id}:1`]);
+    await run(id);
+    expect(speech()).toEqual([]);
+    expect(await readItem(id)).toMatchObject({ status: "ready", partial: false });
+  });
+
   test("a slow reading is announced once, before the answer", async () => {
     readSlowly(2500);
     await run(await addItem());

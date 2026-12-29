@@ -1,8 +1,10 @@
 import type pg from "pg";
+import { captionAsAnalysis } from "../analyze/gemini.ts";
 import { replyTitle } from "../analyze/text.ts";
 import type { IncomingItem, ItemStatus } from "../types.ts";
 import { admitRuns, type Run } from "./cap.ts";
 import { limitReply } from "./chat.ts";
+import { replyText } from "../../workflows/reasons.ts";
 
 export type Line = { key: string; text: string };
 
@@ -47,7 +49,22 @@ export async function saveItems(client: pg.PoolClient, items: IncomingItem[]): P
     const now = new Date();
     replies.push({ key: `limit:${now.toISOString().slice(0, 10)}`, text: limitReply(now) });
   }
+  const pages = runs.map(({ itemId }) => itemId).filter((id) => waiting.get(id)!.content_key.startsWith(PAGE_ONLY));
+  if (pages.length > 0) replies.push(...(await answerPages(client, pages)));
   return { runs, replies };
+}
+
+/**
+ * Of a page only the caption can ever be had, and that is saved now. So he hears it now, and not after the reading. The
+ * key is that of the run's own answer: whichever comes first is the only one, and the run makes up for a lost one.
+ */
+async function answerPages(client: pg.PoolClient, ids: string[]): Promise<Line[]> {
+  const { rows } = await client.query<{ id: string; round: number; kind: IncomingItem["kind"]; caption: string | null }>(
+    "SELECT id, round, kind, caption FROM items WHERE id = ANY($1)", [ids]);
+  return rows.map(({ id, round, kind, caption }) => ({
+    key: `item:${id}:${round}`,
+    text: replyText({ failed: !caption?.trim(), title: captionAsAnalysis(caption ?? "").title, why: kind === "link" ? "link" : "page" }),
+  }));
 }
 
 /** Forgets the messages, and every item that no other message still carries. */
@@ -131,9 +148,10 @@ function missesMore(stored: StoredItem): boolean {
   return stored.partial && stored.error_code !== "one_image";
 }
 
-/** An `ig:` key means all we got is a page on instagram.com, which is never fetched, so trying again cannot help. */
+/** Such a key means all we got is a page on instagram.com, which is never fetched, so trying again cannot help. */
+const PAGE_ONLY = "ig:";
 function hasMedia(item: IncomingItem): boolean {
-  return item.sourceUrl !== null && !item.contentKey.startsWith("ig:");
+  return item.sourceUrl !== null && !item.contentKey.startsWith(PAGE_ONLY);
 }
 
 function alreadySaved(stored: StoredItem): string {

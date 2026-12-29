@@ -1,6 +1,6 @@
 import * as z from "zod";
 import { captionAsAnalysis, readCaption, readMedia } from "../src/analyze/gemini.ts";
-import { replyTitle, storable } from "../src/analyze/text.ts";
+import { storable } from "../src/analyze/text.ts";
 import { db, inTransaction } from "../src/db.ts";
 import { sendReply } from "../src/instagram/send.ts";
 import { Failure } from "../src/media/failure.ts";
@@ -8,7 +8,7 @@ import { fetchMedia } from "../src/media/fetch.ts";
 import { deleteVideo, loadVideo, saveVideo, videoPath } from "../src/media/store.ts";
 import { findAll, howToUseGap, notChecked, targetsIn, writeHowToUse, type Finding } from "../src/research/research.ts";
 import { Analysis, Research, type ErrorCode, type IncomingItem, type ItemStatus } from "../src/types.ts";
-import { FAILED, PARTIAL } from "./reasons.ts";
+import { replyText, type Ending } from "./reasons.ts";
 import type { Failed } from "./schedule.ts";
 
 export type Outcome<T> = { result: T } | { failed: Failed };
@@ -192,13 +192,6 @@ async function settle(itemId: string, attempt: number, problem: ErrorCode): Prom
   });
 }
 
-type Ending = { failed: boolean; title: string; why: ErrorCode | null };
-export function replyText({ failed, title, why }: Ending): string {
-  if (failed) return FAILED[why ?? "internal"];
-  if (!why) return `Saved: ${replyTitle(title)}`;
-  return `${why === "one_image" ? "Saved one image" : "Saved, but only from its caption"}: ${replyTitle(title)}\n${PARTIAL[why]}`;
-}
-
 /** Gives the ending and the answer. The daily job calls it too, for a run that died and for an answer that got lost. */
 export async function finish(itemId: string, attempt: number, problem: ErrorCode): Promise<void> {
   await settle(itemId, attempt, problem);
@@ -228,6 +221,7 @@ export async function sayItIsSlow(itemId: string, attempt: number): Promise<void
     `WITH first AS (
        INSERT INTO replies (reply_key) SELECT 'slow:' || id || ':' || round FROM items
        WHERE id = $1 AND attempt = $2 AND status IN ('received', 'processing') AND analysis IS NULL
+         AND NOT EXISTS (SELECT 1 FROM replies WHERE reply_key = 'item:' || items.id || ':' || round)
        ON CONFLICT DO NOTHING RETURNING 1
      ), sent AS (SELECT count(*)::int AS before, max(claimed_at) AS last FROM replies WHERE starts_with(reply_key, 'slow-notice:'))
      SELECT before, owner.sender_id AS owner FROM first, sent, owner WHERE last IS NULL OR last < now() - interval '10 minutes'`, [itemId, attempt]);

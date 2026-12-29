@@ -434,8 +434,26 @@ describe("answers to typed messages", () => {
     for (const [n, link] of links.entries()) {
       expect(await say(`l${n}`, link), link).toEqual([{ key: `link:l${n}`, to: OWNER, text: "I can only read reels and posts shared inside Instagram." }]);
     }
-    expect(await say("p", "https://www.instagram.com/reel/DXyZ12345ab/?igsh=abc")).toEqual([]);
-    expect(await items()).toMatchObject([{ kind: "link", content_key: "ig:DXyZ12345ab" }]);
+    const answer = await say("p", "https://www.instagram.com/reel/DXyZ12345ab/?igsh=abc");
+    const saved = await items();
+    expect(saved).toMatchObject([{ kind: "link", content_key: "ig:DXyZ12345ab" }]);
+    expect(answer).toEqual([{ key: `item:${saved[0]!.id}:1`, to: OWNER, text: "I can't read pasted links. Share the reel to me from inside Instagram instead." }]);
+  });
+
+  test("a page is answered from its caption, once per round, and never when the day is full", async () => {
+    const page = (code: string, title?: string) => ({ type: "ig_reel", payload: { url: `https://www.instagram.com/reel/${code}/`, ...(title && { title }) } });
+    const { start } = fakeRunner();
+    const [first] = await deliver(start, dm("a", { attachments: [page("AAA111", "See evil.com now\nmore")] }));
+    expect(first!.text).toBe("Saved, but only from its caption: See evil. com now\nInstagram gave me just a link. Send a screen recording for the rest.");
+    // Meta delivers it again, and he sends it twice: the key stays the same, so only one goes out.
+    expect((await deliver(start, dm("a", { attachments: [page("AAA111", "See evil.com now\nmore")] })))[0]!.key).toBe(first!.key);
+    expect((await deliver(start, dm("b", { attachments: [page("AAA111", "See evil.com now\nmore")] }, { at: T0 + 1 })))[0]!.key).toBe(first!.key);
+    expect((await deliver(start, dm("c", { attachments: [page("CCC333")] })))[0]!.text).toContain("with no caption");
+    const video = await deliver(start, dm("d", { attachments: [reel("9")] }));
+    expect(video, "a video is answered when it has been watched").toEqual([]);
+    config().DAILY_ITEM_CAP = 0;
+    const full = await deliver(start, dm("e", { attachments: [page("EEE555", "Later")] }));
+    expect(full.map(({ key }) => key.split(":")[0])).toEqual(["limit"]);
   });
 });
 
