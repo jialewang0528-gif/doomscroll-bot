@@ -141,7 +141,7 @@ describe("migrate", () => {
   test("the direct address is used when it is set", () => {
     expect(migrationUrl({ DATABASE_URL: "pooled", DATABASE_URL_UNPOOLED: "direct" })).toBe("direct");
     expect(migrationUrl({ DATABASE_URL: "pooled", DATABASE_URL_UNPOOLED: "" })).toBe("pooled");
-    expect(() => migrationUrl({})).toThrow("Set DATABASE_URL_UNPOOLED");
+    expect(() => migrationUrl({})).toThrow("run: node --env-file=.env.local scripts/migrate.ts");
   });
 
   test("a database that is not UTF-8 is refused before anything is created", async () => {

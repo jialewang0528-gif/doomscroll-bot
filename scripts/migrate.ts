@@ -26,7 +26,7 @@ function pending(all: Migration[], applied: { name: string; checksum: string }[]
 /** The direct address when there is one. A pooler can hand each statement to a different session. */
 export function migrationUrl(env: Record<string, string | undefined>): string {
   const url = env.DATABASE_URL_UNPOOLED || env.DATABASE_URL;
-  if (!url) throw new Error("Set DATABASE_URL_UNPOOLED (or DATABASE_URL) to the database's address.");
+  if (!url) throw new Error("no database address. Put DATABASE_URL_UNPOOLED in .env.local, then run: node --env-file=.env.local scripts/migrate.ts");
   return url;
 }
 
