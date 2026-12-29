@@ -23,6 +23,7 @@ function statusNote(item: ItemRow, unreadable: boolean): string {
   if (item.status === "failed" && item.kind === "link") return "Failed: a pasted link does not bring the video with it. In Instagram, open the reel, tap Share, and send it to the bot.";
   if (item.status === "failed") return FAILURES[item.error_code ?? "internal"] ?? FAILURES.internal;
   if (unreadable) return "Finished, but some of its saved data is in an unexpected format and is left out.";
+  if (item.partial && item.kind === "ig_post") return "Partial: only one image, or only the caption, of this post could be read. If it has more slides, they are missing.";
   if (item.partial) return "Partial: the video itself could not be read, so this comes from the caption. What was said or shown is missing.";
   return "Ready: fully read.";
 }
