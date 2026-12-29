@@ -40,11 +40,11 @@ function page<Row extends ItemRow>(rows: Row[], limit: number, cursorFor: (row: 
 function registerList(server: McpServer): void {
   server.registerTool("reels_list", {
     title: "List saved reels",
-    description: `Lists the Instagram reels the user sent to Doomscroll Bot, newest first. Read-only.
+    description: `Lists the reels the user sent to Doomscroll Bot, newest first.
 
-Use it when the user points at a reel by time or asks what is there: "the reel I sent yesterday", "my last few reels", "did my reel go through?", "which ones failed?". For a topic or a name, use reels_search.
+Use it when the user gives a time or asks about the newest or failed ones: "the reel I sent yesterday", "did my last reel go through?", "which ones failed?". If they give a time and a topic ("that Claude thing from Tuesday"), use this with the dates and pick the matching row. With only a topic, use reels_search.
 
-Each row has an id, sent time (UTC), status, a plain status_note, title, one-line summary and repo names. Reels that failed or are still being read are listed too. Call reels_get with an id before answering anything about what a reel said.`,
+Rows show the title, one-line summary, repos, what the user typed with it, and status_note, which says in plain words if it worked. Rows are enough to say what was saved. For what a reel said, its steps, links or repo details, call reels_get.`,
     inputSchema: z.strictObject({
       status: z.enum(["received", "processing", "ready", "failed"]).optional()
         .describe("received = waiting, processing = being read, ready = finished, failed = could not be read. Leave out for all."),
@@ -67,14 +67,14 @@ Each row has an id, sent time (UTC), status, a plain status_note, title, one-lin
 function registerSearch(server: McpServer): void {
   server.registerTool("reels_search", {
     title: "Search saved reels",
-    description: `Searches everything saved from the user's reels: speech, on-screen text, captions, tool and repo names, and the messages the user typed when sending them. Best matches first. Read-only.
+    description: `Searches the user's reels by words: speech, on-screen text, captions, tool and repo names, and what the user typed when sending them. Best matches first.
 
-Use it when the user names a topic, tool or phrase: "what have I saved about Claude hooks?", "the n8n reel", "that owner/repo one". When they only give a time, use reels_list.
+Use it when the user names a topic, tool or phrase: "anything about Claude hooks?", "the n8n one". If they also give a time, use reels_list with the dates instead.
 
-Every word must match, so send 1 to 3 distinctive words ("claude hooks"), not the whole question. "quotes" match a phrase, OR gives alternatives, -word excludes. If nothing comes back, try fewer or different words before saying it is not there. Rows look like reels_list; call reels_get with an id for the details.`,
+Send the few words most likely to be in the reel, not the question. Users dictate, so fix misheard names first ("in eight n" is n8n). It matches words, not meaning: when unsure of the wording, join likely ones with OR (budget OR money OR spending). "quotes" match a phrase, -word excludes. If no reel has every word, the closest come back with a hint saying so. Rows are like reels_list; call reels_get for the details.`,
     inputSchema: z.strictObject({
       query: z.string().trim().min(1).max(200).regex(/^[^\0-\x1f\x7f]*$/, "Use plain text on one line")
-        .describe('1 to 3 distinctive words, e.g. claude hooks, n8n, "context window", owner/repo'),
+        .describe('A few likely words, e.g. claude hooks, n8n, "context window", owner/repo, salmon OR fish'),
       limit: Limit,
       cursor: Cursor,
     }),
@@ -100,9 +100,9 @@ Every word must match, so send 1 to 3 distinctive words ("claude hooks"), not th
 function registerGet(server: McpServer): void {
   server.registerTool("reels_get", {
     title: "Get one reel",
-    description: `Returns everything saved about one reel: speech, on-screen text, caption, steps, tools and repos mentioned, research on them (GitHub facts, warning signals, sources), and what the user typed within 2 minutes of sending it. Read-only.
+    description: `Returns everything saved about one reel: speech, on-screen text, caption, steps, tools and repos with links, research on them (license, stars, warning signs, sources), and what the user typed within 2 minutes of sending it.
 
-Use it after reels_list or reels_search, whenever the answer needs more than a title: "what was that repo?", "what were the steps?", "is it any good?". If status is not ready, tell the user what status_note says instead of guessing. Report research signals and uncertain matches as they are.`,
+Use it with an id from reels_list or reels_search when the answer needs more than the row: "how do I set it up?", "is that repo legit?", "what were the ingredients?". If status is not ready, tell the user what status_note says instead of guessing. Pass on warning signs and uncertain matches as they are.`,
     inputSchema: z.strictObject({ id: z.uuid().describe("id from reels_list or reels_search") }),
     annotations: { title: "Get one reel", ...READS_ONLY },
   }, async ({ id }) => answer(async (client) => {
