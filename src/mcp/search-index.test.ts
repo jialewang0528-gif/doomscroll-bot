@@ -73,15 +73,15 @@ describe("002 on a database that already has reels", () => {
 });
 
 describe("saving never fails because of the index", () => {
-  // Each name is a different part of the text, so the names alone could fill the index too.
-  const part = (text: string, n: number) => text.slice(n * 5_000, (n + 1) * 5_000).toWellFormed();
+  // Postgres stores a repeated word once, so each name is a part of the text that nothing else in the index uses.
+  const part = (text: string, n: number) => text.slice(200_000 + n * 5_000, 200_000 + (n + 1) * 5_000).toWellFormed();
   const manyNames = (text: string) => ({ title: text, mentions: Array.from({ length: 50 }, (_, n) => ({ name: part(text, n) })) });
   const manyRepos = (text: string) => ({ findings: Array.from({ length: 50 }, (_, n) => ({ repos: [{ fullName: part(text, n + 50) }] })) });
 
   test.each<[string, () => string]>([
     ["different four-byte words", () => words(200_000, (n) => astral(n) + astral(n * 7) + astral(n * 13))],
     ["long different words", () => words(2_000, (n) => astral(n).repeat(500) + n)],
-    ["long different compounds", () => words(2_000, (n) => `${astral(n).repeat(200)}-${astral(n + 1).repeat(200)}.${n}`)],
+    ["long different compounds", () => words(2_000, (n) => `${astral(2 * n).repeat(250)}-${astral(2 * n + 1).repeat(250)}`)],
     ["short different words", () => words(300_000, (n) => n.toString(36))],
     ["one word of 1.5 million letters", () => "a".repeat(1_500_000)],
     ["Chinese", () => words(20_000, (n) => String.fromCodePoint(0x4e00 + n)).replaceAll(" ", "").repeat(10)],
