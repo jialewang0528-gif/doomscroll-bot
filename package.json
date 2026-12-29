@@ -1,0 +1,45 @@
+{
+  "name": "doomscroll-bot",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "@vercel/blob": "3.0.1",
+    "next": "16.5.3",
+    "pg": "8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "workflow": "5.13.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.6.0",
+    "@types/node": "26.6.12",
+    "@types/pg": "8.23.1",
+    "@types/react": "19.3.4",
+    "@workflow/vitest": "5.0.28",
+    "embedded-postgres": "19.0.0-beta.20",
+    "fast-check": "5.0.1",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  },
+  "allowScripts": {
+    "@embedded-postgres/darwin-arm64@19.0.0-beta.20": true,
+    "@swc/core@1.16.30": true,
+    "cbor-extract@2.2.3": true,
+    "esbuild@0.28.2": true
+  },
+  "overrides": {
+    "minimatch": "^11.0.8"
+  }
+}
