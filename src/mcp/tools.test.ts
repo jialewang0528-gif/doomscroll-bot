@@ -1,10 +1,10 @@
 import type { Client } from "@modelcontextprotocol/client";
 import * as fc from "fast-check";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { db, inTransaction } from "../db.ts";
+import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { db } from "../db.ts";
 import type { Analysis, Research } from "../types.ts";
 import { call, callJson, connect, finding, repo, seed, startServer, typed, type Detail, type Page, type Row } from "./harness.fixture.ts";
-import { READ_ONLY } from "./queries.ts";
+import { read } from "./read.ts";
 
 let server: Awaited<ReturnType<typeof startServer>>;
 let client: Client;
@@ -68,17 +68,23 @@ describe("nothing is ever written (I7)", () => {
     await fc.assert(fc.asyncProperty(fc.constantFrom("reels_list", "reels_search", "reels_get"), args, async (name, input) => {
       const { isError, text } = await call(client, name, input);
       // A bad argument is explained. It never reaches Postgres and fails there.
-      if (isError) expect(text).not.toContain("could not be read right now");
+      if (isError) expect(text).not.toContain("could not be read. Trying");
     }), { numRuns: 400 });
     await fc.assert(fc.asyncProperty(fc.string({ minLength: 1, maxLength: 60 }), async (query) => {
       const { isError, text } = await call(client, "reels_search", { query });
       if (isError) expect(text).toContain("Invalid arguments");
     }), { numRuns: 300 });
     expect(await snapshot()).toBe(before);
-  });
+  }, 60_000);
 
   test("the tools' transaction mode makes Postgres refuse a write", async () => {
-    await expect(inTransaction(async (c) => { await c.query(READ_ONLY); await c.query("DELETE FROM items"); })).rejects.toThrow(/read-only transaction/);
+    await seed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await read((c) => c.query("DELETE FROM items"))).toMatchObject({ ok: false });
+    // 25006 is Postgres refusing to write in a read-only transaction.
+    expect(log.mock.calls).toEqual([["mcp_read_failed", "25006"]]);
+    log.mockRestore();
+    expect((await db().query("SELECT 1 FROM items")).rowCount).toBe(1);
   });
 
   test("every tool runs in that mode", async () => {

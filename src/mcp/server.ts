@@ -1,10 +1,10 @@
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import type pg from "pg";
 import * as z from "zod";
-import { inTransaction } from "../db.ts";
 import { decodeListCursor, decodeSearchCursor, encodeListCursor, encodeSearchCursor } from "./cursor.ts";
 import { compactRow, fullDetail, NOTE } from "./present.ts";
-import { getItem, getTyped, listItems, READ_ONLY, searchItems, usesOperators, type ItemRow } from "./queries.ts";
+import { getItem, getTyped, listItems, searchItems, usesOperators, type ItemRow } from "./queries.ts";
+import { read } from "./read.ts";
 
 const MAX_PAGE_CHARS = 25_000;
 const READS_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -18,18 +18,9 @@ const problem = (text: string): CallToolResult => ({ isError: true, content: [{ 
 const reply = (data: object): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify(data) }] });
 const BAD_CURSOR = problem("That cursor is not valid for this call. Call again without a cursor to start from the first page.");
 
-/** Only the SQLSTATE is logged. Postgres messages can quote saved text. */
-async function read(work: (client: pg.PoolClient) => Promise<CallToolResult>): Promise<CallToolResult> {
-  try {
-    return await inTransaction(async (client) => {
-      await client.query(READ_ONLY);
-      return work(client);
-    });
-  } catch (error) {
-    const code = error instanceof Error && "code" in error ? String(error.code) : "unknown";
-    console.error("mcp_read_failed", code);
-    return problem("The saved reels could not be read right now. Try again in a minute.");
-  }
+async function answer(work: (client: pg.PoolClient) => Promise<CallToolResult>): Promise<CallToolResult> {
+  const result = await read(work);
+  return result.ok ? result.value : problem(result.problem);
 }
 
 /** Asks for one row more than the page, and drops rows from the end until the page fits. */
@@ -66,7 +57,7 @@ Each row has an id, sent time (UTC), status, a plain status_note, title, one-lin
   }, async ({ status, sent_after, sent_before, limit, cursor }) => {
     const after = cursor === undefined ? undefined : decodeListCursor(cursor);
     if (cursor !== undefined && !after) return BAD_CURSOR;
-    return read(async (client) => {
+    return answer(async (client) => {
       const rows = await listItems(client, { status, sentAfter: sent_after, sentBefore: sent_before, after, limit: limit + 1 });
       return page(rows, limit, encodeListCursor, rows.length > 0 ? undefined : "No reels here. Widen the dates or drop the filters.");
     });
@@ -91,7 +82,7 @@ Every word must match, so send 1 to 3 distinctive words ("claude hooks"), not th
   }, async ({ query, limit, cursor }) => {
     const after = cursor === undefined ? undefined : decodeSearchCursor(cursor, query);
     if (cursor !== undefined && !after) return BAD_CURSOR;
-    return read(async (client) => {
+    return answer(async (client) => {
       const search = (anyWord: boolean) => searchItems(client, { query, anyWord, after, limit: limit + 1 });
       let anyWord = after?.anyWord ?? false;
       let rows = await search(anyWord);
@@ -114,7 +105,7 @@ function registerGet(server: McpServer): void {
 Use it after reels_list or reels_search, whenever the answer needs more than a title: "what was that repo?", "what were the steps?", "is it any good?". If status is not ready, tell the user what status_note says instead of guessing. Report research signals and uncertain matches as they are.`,
     inputSchema: z.strictObject({ id: z.uuid().describe("id from reels_list or reels_search") }),
     annotations: { title: "Get one reel", ...READS_ONLY },
-  }, async ({ id }) => read(async (client) => {
+  }, async ({ id }) => answer(async (client) => {
     const item = await getItem(client, id);
     if (!item) return problem("No reel has that id. It may have been unsent. Use reels_list or reels_search to find the right one.");
     return reply(fullDetail(item, await getTyped(client, id)));

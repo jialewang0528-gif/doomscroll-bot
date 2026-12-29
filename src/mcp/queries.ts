@@ -33,9 +33,6 @@ const typedNear = (reel: string) => `m.sent_at BETWEEN ${reel}.sent_at - interva
 const COLUMNS = `i.id, i.kind, i.status, i.partial, i.error_code, i.caption, i.source_url, i.analysis, i.research, ${utc("i.sent_at")} AS "sentAt",
   (SELECT string_agg(m.text, E'\\n' ORDER BY m.sent_at, m.mid) FROM messages m WHERE ${typedNear("i")}) AS typed`;
 
-/** Every tool runs inside this, so Postgres itself refuses a write. */
-export const READ_ONLY = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY; SET LOCAL statement_timeout = '8s'";
-
 export async function listItems(client: pg.PoolClient, filter: ListFilter): Promise<ItemRow[]> {
   const { rows } = await client.query<ItemRow>(
     `SELECT ${COLUMNS} FROM items i

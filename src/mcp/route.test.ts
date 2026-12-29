@@ -168,7 +168,7 @@ describe("when something breaks", () => {
     try {
       const { isError, text } = await call(client, "reels_list");
       expect(isError).toBe(true);
-      expect(text).toBe("The saved reels could not be read right now. Try again in a minute.");
+      expect(text).toBe("The saved reels could not be read. Trying again may not help, so tell the user the bot needs fixing.");
       expect(log.mock.calls).toEqual([["mcp_read_failed", "42703"]]);
     } finally {
       await db().query("ALTER TABLE items RENAME COLUMN moved TO caption");
