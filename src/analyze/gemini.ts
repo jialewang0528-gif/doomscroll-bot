@@ -215,10 +215,7 @@ async function upload(bytes: Buffer, type: string, signal: AbortSignal, fetchFn:
       body: new Uint8Array(bytes.subarray(from, from + PART_BYTES)),
     });
     if (!sent.ok) throw await errorFrom(sent);
-    if (!last) {
-      await sent.body?.cancel();
-      continue;
-    }
+    if (!last) continue;
     const body = z.object({ file: z.unknown() }).safeParse(await sent.json().catch(() => null));
     return fileFrom(body.data?.file);
   }

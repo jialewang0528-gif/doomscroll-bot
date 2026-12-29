@@ -66,6 +66,18 @@ describe("how sure a repo match is", () => {
     expect(await lookUpRepo(ref, "acme/tool", { fetchFn: world({ search: [repo("other/tool")] }), now })).toMatchObject({ match: "uncertain" });
   });
 
+  test("candidates found by both searches are listed once, the most starred first", async () => {
+    const found = { exact: [repo("a/toolkit", { stars: 900 }), repo("b/toolkit", { stars: 20 })], near: [repo("c/toolkits", { stars: 4000 }), repo("a/toolkit", { stars: 900 })] };
+    const fetchFn: typeof fetch = async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname.startsWith("/users/")) return Response.json({ created_at: "2015-01-01T00:00:00Z" });
+      if (url.pathname.startsWith("/repos/")) return Response.json({}, { status: 404 });
+      return Response.json({ items: url.searchParams.get("q")!.includes(" OR ") ? found.near : found.exact });
+    };
+    const { match, repos } = await lookUpRepo({ owner: "acme", name: "toolkit" }, "", { fetchFn, now });
+    expect([match, repos.map(({ fullName }) => fullName)]).toEqual(["uncertain", ["c/toolkits", "a/toolkit", "b/toolkit"]]);
+  });
+
   test("a renamed repo is likely, and a redirect off GitHub's API is refused", async () => {
     const moved = (location: string) => vi.fn<typeof fetch>(async (input) => {
       const url = String(input);
