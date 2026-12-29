@@ -47,3 +47,8 @@ test("a repo is found by its full name even if the reel only said its short name
   const repo = { fullName: "acme/tool", url: "", description: null, stars: 1, forks: 1, createdAt: "", pushedAt: "", license: null, archived: false, isFork: false, ownerCreatedAt: null, signals: [] };
   expect(searchText(analysis, null, { findings: [{ mention: "tool", match: "likely", repos: [repo], webSummary: null, sources: [] }], howToUse: null })).toContain("acme/tool");
 });
+
+test("a word that only appears in the steps can be searched", () => {
+  const analysis: Analysis = { title: "t", summary: "s", speech: "", onScreenText: "", steps: ["Open Raycast"], mentions: [] };
+  expect(searchText(analysis, null, null)).toContain("Raycast");
+});

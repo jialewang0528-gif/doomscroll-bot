@@ -141,7 +141,7 @@ export function searchText(analysis: Analysis, caption: string | null, found: Re
     ...analysis.mentions.flatMap(({ name, urlSeen }) => [name, urlSeen ?? ""]),
     ...(found?.findings.flatMap((finding) => finding.repos.map((repo) => repo.fullName)) ?? []),
   ];
-  return storable([analysis.title, analysis.summary, ...names, analysis.onScreenText, analysis.speech, caption ?? ""].join("\n"), MAX_SEARCH_CHARS);
+  return storable([analysis.title, analysis.summary, ...names, ...analysis.steps, analysis.onScreenText, analysis.speech, caption ?? ""].join("\n"), MAX_SEARCH_CHARS);
 }
 
 /**
