@@ -29,9 +29,9 @@ test("titles are cut at 80 characters without breaking an emoji", () => {
   expect(title.isWellFormed()).toBe(true);
 });
 
-test("no title can carry a link, a mention, a new line or a hidden character", () => {
+test("no title can carry a link, a mention, a new line or a hidden character", async () => {
   const piece = fc.oneof(fc.string({ unit: "binary" }), fc.constantFrom("https://", "evil.com", "@", "\u202e", "\n", ".", "www.", " ", "\u200b", "/", "com"));
-  fc.assert(fc.property(fc.array(piece), (pieces) => {
+  await fc.assert(fc.property(fc.array(piece), (pieces) => {
     const title = replyTitle(pieces.join(""));
     expect(title).not.toMatch(/https?:\/\/|@|[\n\r\t]|\p{C}|\w\.com\b/u);
     expect([...title].length).toBeLessThanOrEqual(80);

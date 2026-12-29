@@ -54,7 +54,8 @@ export async function findAll(analysis: Analysis, caption: string | null, lastTr
   const results = await Promise.allSettled(targets.slice(0, MAX_LOOKUPS).map((target) => lookUp(target, writtenText, options)));
   const failed = results.flatMap((result) => (result.status === "rejected" ? [result.reason as unknown] : []));
   const worthRetrying = failed.find((reason) => !(reason instanceof Failure) || reason.retry !== "never");
-  if (worthRetrying && !lastTry) throw worthRetrying;
+  // Always "wait", so the last try is reached and what did work is saved.
+  if (worthRetrying && !lastTry) throw new Failure(worthRetrying instanceof Failure ? worthRetrying.message : "lookup_failed", "wait");
   return [
     ...results.map((result, i) => (result.status === "fulfilled" ? result.value : notChecked([targets[i]!])[0]!)),
     ...targets.slice(MAX_LOOKUPS).map(({ mention }) => gap(mention, "Not checked: this reel named too many things.")),
@@ -70,9 +71,14 @@ const HOW_TO_SYSTEM = [
 const HowTo = z.object({ howToUse: z.string() });
 const HOW_TO_SCHEMA = { type: "object", properties: { howToUse: { type: "string", description: "Plain text." } }, required: ["howToUse"] };
 
+const hasFacts = (found: Finding) => found.repos.length > 0 || found.sources.length > 0;
+
+/** States that the explanation is missing, if there was something to explain. */
+export const howToUseGap = (findings: Finding[]) => (findings.some(hasFacts) ? "Not written: the writer did not answer. This is a gap." : null);
+
 /** Written from the checked facts only. The reel's own words are not given to the model here. */
 export async function writeHowToUse(findings: Finding[], options: { fetchFn?: typeof fetch } = {}): Promise<string | null> {
-  const facts = findings.filter((found) => found.repos.length > 0 || found.sources.length > 0);
+  const facts = findings.filter(hasFacts);
   if (facts.length === 0) return null;
   const answer = await askGemini({ system: HOW_TO_SYSTEM, input: [{ type: "text", text: JSON.stringify(facts) }], schema: HOW_TO_SCHEMA, ...options });
   const known = facts.flatMap((found) => [...found.repos.map((repo) => repo.url), ...found.sources]);
