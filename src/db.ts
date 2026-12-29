@@ -5,7 +5,11 @@ let pool: pg.Pool | undefined;
 
 export function db(): pg.Pool {
   if (!pool) {
-    pool = new pg.Pool({ connectionString: config().DATABASE_URL, max: 5, connectionTimeoutMillis: 3000 });
+    pool = new pg.Pool({
+      connectionString: config().DATABASE_URL, max: 5, connectionTimeoutMillis: 3000,
+      // Without this, connections that go silent are never given back, and the server answers nothing until it is replaced.
+      query_timeout: 10_000,
+    });
     pool.on("error", () => console.error("db_idle_connection_error"));
   }
   return pool;
