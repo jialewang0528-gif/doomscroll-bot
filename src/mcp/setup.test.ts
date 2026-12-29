@@ -42,7 +42,8 @@ function goodMeta() {
   };
 }
 let meta = goodMeta();
-let requests: { url: URL; method: string; headers: Headers; body: string }[] = [];
+let requests: { url: URL; method: string; headers: Headers; body: string; redirect: string | undefined; timed: boolean }[] = [];
+const CLAUDE_KEY = "k".repeat(43);
 let lines: string[] = [];
 const say = (line: string) => { lines.push(line); };
 
@@ -57,10 +58,13 @@ beforeEach(async () => {
   await db().query("TRUNCATE settings, owner");
   vi.stubGlobal("fetch", async (input: string | URL, init: RequestInit = {}) => {
     const url = new URL(input);
-    requests.push({ url, method: init.method ?? "GET", headers: new Headers(init.headers), body: String(init.body ?? "") });
+    requests.push({ url, method: init.method ?? "GET", headers: new Headers(init.headers), body: String(init.body ?? ""), redirect: init.redirect, timed: init.signal instanceof AbortSignal });
     if (meta.down) throw new TypeError(`fetch failed ${TOKEN}`);
     if (url.host === "bot.example") {
-      if (url.pathname === "/api/mcp") return new Response(null, { status: meta.mcpStatus });
+      if (url.pathname === "/api/mcp") {
+        const asked = init.method === "POST" && new Headers(init.headers).get("authorization") === `Bearer ${CLAUDE_KEY}` && String(init.body).includes("tools/list");
+        return new Response(null, { status: asked ? meta.mcpStatus : 401 });
+      }
       return url.searchParams.get("hub.verify_token") === meta.verifyToken ? new Response(url.searchParams.get("hub.challenge")) : new Response(null, { status: 403 });
     }
     const path = url.pathname.replace(/^\/v[\d.]+\//, "");
@@ -128,6 +132,8 @@ test("the prompt never shows what is typed, and a pipe works too", async () => {
   expect(await typed).toBe("abcd");
   expect(screen).toBe("Token: \n");
   expect(keyboard.setRawMode.mock.calls).toEqual([[true], [false]]);
+  // Otherwise the script would wait at the keyboard forever after it is done.
+  expect([keyboard.listenerCount("data"), keyboard.isPaused()]).toEqual([0, true]);
 
   const stopped = readSecret("Token: ", keyboard as unknown as NodeJS.ReadStream, () => {});
   keyboard.write("abc\u0003");
@@ -201,7 +207,7 @@ async function ready() {
   }
 }
 const NAMES = ["Settings", "Database", "Video storage", "Instagram token", "Instagram account", "Access to messages", "Webhook address", "Webhook subscription", "Claude connector", "Your account"];
-const run = async (key: string | null = "k".repeat(43)) => ({ good: await checkSetup(say, process.env, key), lines });
+const run = async (key: string | null = CLAUDE_KEY) => ({ good: await checkSetup(say, process.env, key), lines });
 
 test("check-setup says every part is ready, one line each", async () => {
   await ready();
@@ -218,7 +224,7 @@ test.each<[string, string, () => unknown, string]>([
   ["Database", "no migrations at all", () => db().query("DROP TABLE schema_migrations"), "node --env-file=.env.local scripts/migrate.ts"],
   ["Video storage", "no store", () => { blobs.broken = true; }, "vercel env pull .env.local"],
   ["Instagram token", "no token", () => db().query("DELETE FROM settings"), "scripts/save-token.ts"],
-  ["Instagram token", "a token saved with another TOKEN_ENCRYPTION_KEY", () => db().query("UPDATE settings SET value = 'AAAA'"), "scripts/save-token.ts"],
+  ["Instagram token", "a token saved with another TOKEN_ENCRYPTION_KEY", () => db().query("UPDATE settings SET value = 'AAAA'"), "locked with a different TOKEN_ENCRYPTION_KEY. Save it again: node --env-file=.env.local scripts/save-token.ts"],
   ["Instagram token", "a dead token", () => { meta.debug = { is_valid: false }; }, "Generate a new one"],
   ["Instagram token", "a missing permission", () => { meta.debug.scopes = ["instagram_manage_messages"]; }, "missing instagram_basic"],
   ["Instagram token", "a token about to expire", () => { meta.debug.expires_at = Date.now() / 1000 + 86_400; }, "expires on"],
@@ -256,9 +262,33 @@ test("check-setup names every missing setting and waits with the rest", async ()
   expect(lines.slice(3).every((line) => /^WAIT  .*: fix Settings first\.$/.test(line))).toBe(true);
 });
 
+test("check-setup says where each setting comes from", async () => {
+  await checkSetup(say, { GITHUB_TOKEN: "short", DAILY_ITEM_CAP: "0" }, null);
+  expect(lines.filter((line) => line.startsWith("FIX")).map((line) => line.replace(/^FIX {3}Settings: (\w+) is missing or not valid\./, "$1:"))).toEqual([
+    "CRON_SECRET: Run: node scripts/new-secrets.ts",
+    "DAILY_ITEM_CAP: Use a whole number from 1 to 1000, or leave it empty.",
+    "DATABASE_URL: Neon > Connect, with connection pooling on.",
+    "GEMINI_API_KEY: Google AI Studio > API keys.",
+    "GITHUB_TOKEN: It is optional, so you can leave it empty.",
+    "IG_ACCOUNT_ID: Run this and it tells you the number: node --env-file=.env.local scripts/save-token.ts",
+    "MCP_KEY_SHA256: Run: node scripts/new-secrets.ts",
+    "META_APP_ID: App Dashboard > App settings > Basic > App ID.",
+    "META_APP_SECRET: App Dashboard > App settings > Basic > App secret.",
+    "META_VERIFY_TOKEN: Run: node scripts/new-secrets.ts",
+    "PAIRING_CODE: Run: node scripts/new-secrets.ts",
+    "TOKEN_ENCRYPTION_KEY: Run: node scripts/new-secrets.ts",
+  ]);
+});
+
+test("check-setup says so when Claude's key is not on this computer", async () => {
+  await ready();
+  await run(null);
+  expect(lines).toContain("OK    Claude connector: not tested, because .env.mcp-key.local is not here");
+});
+
 test("nothing the scripts print, or put in an address, holds a secret", async () => {
   await ready();
-  const secrets = [TOKEN, config().META_APP_SECRET, config().PAIRING_CODE, config().GEMINI_API_KEY, config().CRON_SECRET, config().TOKEN_ENCRYPTION_KEY, "k".repeat(43)];
+  const secrets = [TOKEN, config().META_APP_SECRET, config().PAIRING_CODE, config().GEMINI_API_KEY, config().CRON_SECRET, config().TOKEN_ENCRYPTION_KEY, CLAUDE_KEY];
   const breaks: (() => void)[] = [() => {}, () => { meta.down = true; }, () => { blobs.broken = true; }, ...["debug_token", "me/assigned_instagram_accounts", `${APP}/subscriptions`, `${ACCOUNT}/subscribed_apps`, `${ACCOUNT}/conversations`]
     .map((path) => () => { meta.fail[path] = metaError(190, `bad token ${secrets.join(" ")}`); })];
   for (const breakIt of breaks) {
@@ -274,6 +304,8 @@ test("nothing the scripts print, or put in an address, holds a secret", async ()
     if (url.pathname.endsWith("/debug_token") || url.host === "bot.example") continue;
     for (const secret of secrets) expect(url.href).not.toContain(secret);
   }
+  // No request may follow a redirect with a secret in hand, or wait forever.
+  expect(requests.every(({ redirect, timed }) => timed && (redirect === "error" || redirect === "manual"))).toBe(true);
   // A leaked token alone must not be enough, so each call proves we hold the app secret.
   expect(requests.filter(({ url }) => url.host === "graph.facebook.com").every(({ url }) => /^[0-9a-f]{64}$/.test(url.searchParams.get("appsecret_proof")!))).toBe(true);
 });

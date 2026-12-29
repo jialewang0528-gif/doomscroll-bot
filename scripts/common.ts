@@ -129,9 +129,8 @@ export async function runScript(work: () => Promise<boolean | void>): Promise<vo
     const known = error instanceof Stop || (error instanceof Error && error.message.startsWith("Missing or invalid settings: "));
     console.error(known ? (error as Error).message : "Could not finish. Check that DATABASE_URL is right, that scripts/migrate.ts has run, and that you are online. Then try again.");
     process.exitCode = 1;
-  } finally {
-    if (process.env.DATABASE_URL && !missingSettings()) await db().end();
   }
+  if (!missingSettings()) await db().end();
 }
 
 function missingSettings(): boolean {
