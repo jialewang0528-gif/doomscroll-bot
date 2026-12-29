@@ -11,7 +11,7 @@ const { startProcessing, sendReply, later } = vi.hoisted(() => ({
 vi.mock("../start.ts", () => ({ startProcessing }));
 vi.mock("../instagram/send.ts", () => ({ sendReply }));
 vi.mock("next/server", () => ({ after: (work: () => Promise<void>) => void later.push(work) }));
-const { GET, POST } = await import("../../app/api/instagram/route.ts");
+const { GET, POST, maxDuration } = await import("../../app/api/instagram/route.ts");
 
 const logs = (["log", "warn", "error", "info"] as const).map((level) => vi.spyOn(console, level).mockImplementation(() => {}));
 const URL_ = "https://app.example/api/instagram";
@@ -119,6 +119,14 @@ test("replies go out after the answer, and a reply problem never turns into a re
   await Promise.all(later.map((work) => work()));
   expect(sendReply.mock.calls.map(([key, to]) => [key, to])).toEqual([["unreadable:m1", OWNER], ["unreadable:m2", OWNER]]);
 });
+
+test("a delivery for some other account is answered and noted, because it means our account id is wrong", async () => {
+  const body = JSON.stringify(delivery(dm("m1", { text: "hi" }))).replaceAll(ACCOUNT, "1");
+  expect((await post(body, sign(body))).status).toBe(200);
+  expect(logs[1]!.mock.calls).toContainEqual(["webhook_nothing_for_us"]);
+});
+
+test("the platform leaves room to send replies after the answer", () => expect(maxDuration).toBe(60));
 
 test("Meta's address check echoes the challenge only for the right token", async () => {
   const check = (query: Record<string, string>) => GET(new Request(`${URL_}?${new URLSearchParams(query)}`));

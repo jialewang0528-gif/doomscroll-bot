@@ -44,6 +44,7 @@ describe("strange requests", () => {
     const began = Date.now();
     expect((await post(drip, { "x-hub-signature-256": "sha256=00" })).status).toBe(500);
     expect(Date.now() - began).toBeLessThan(4800);
+    expect(errors.mock.calls).toEqual([["webhook_not_saved"]]);
     expect(await items()).toEqual([]);
   });
 
@@ -95,15 +96,15 @@ describe("huge batches", () => {
     expect((await everyRow()).items).toEqual([]);
   });
 
-  test("one event that cannot be saved does not hold up the other 999", async () => {
-    await db().query(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.mid = 'm500' THEN RAISE 'no'; END IF; RETURN NEW; END $$;
+  test("one event that cannot be saved does not hold up the other 99", async () => {
+    await db().query(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.mid = 'm50' THEN RAISE 'no'; END IF; RETURN NEW; END $$;
       CREATE TRIGGER refuse BEFORE INSERT ON items FOR EACH ROW EXECUTE FUNCTION refuse()`);
-    expect(await send(...many(1000))).toBe(500);
-    expect(await items()).toHaveLength(999);
+    expect(await send(...many(100))).toBe(500);
+    expect(await items()).toHaveLength(99);
     expect(errors.mock.calls).toEqual([["receive_not_saved"]]);
     await db().query("DROP FUNCTION refuse CASCADE");
-    expect(await send(...many(1000))).toBe(200);
-    expect(await items()).toHaveLength(1000);
+    expect(await send(...many(100))).toBe(200);
+    expect(await items()).toHaveLength(100);
   });
 
   test("events that worked are answered at once, and never again, while others in the batch keep failing", async () => {

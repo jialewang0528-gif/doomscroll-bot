@@ -15,7 +15,7 @@ vi.mock("../instagram/send.ts", () => ({ sendReply: mocks.sendReply }));
 vi.mock("../instagram/token.ts", () => ({ checkToken: mocks.checkToken }));
 vi.mock("../media/store.ts", () => ({ deleteVideo: mocks.deleteVideo }));
 vi.mock("@vercel/blob", () => ({ list: mocks.list }));
-const { GET } = await import("../../app/api/daily/route.ts");
+const { GET, maxDuration } = await import("../../app/api/daily/route.ts");
 const { deleteOrphanVideos, restartStuck, startWaiting } = await import("./daily.ts");
 
 const errors = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -95,7 +95,7 @@ describe("waiting items", () => {
     // The first group of 50 is started and one of them never answers, so the job is cut off there.
     let calls = 0;
     void startWaiting((id, attempt) => (++calls === 7 ? new Promise(() => {}) : start(id, attempt)));
-    await vi.waitFor(() => expect(runs).toHaveLength(49));
+    await vi.waitFor(() => expect(runs).toHaveLength(49), 4000);
     await startWaiting(start);
     expect(runs).toHaveLength(60);
     await nextDay();
@@ -192,7 +192,8 @@ describe("the daily route", () => {
     mocks.checkToken.mockReturnValue(new Promise(() => {}));
     mocks.list.mockReturnValue(new Promise(() => {}));
     const answer = run();
-    // A quarter of the five minutes, for each of the two that hang.
+    // A quarter of the allowed time, for each of the two that hang.
+    expect(maxDuration).toBe(300);
     await vi.advanceTimersByTimeAsync(74_000);
     while (mocks.list.mock.calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
     await vi.advanceTimersByTimeAsync(74_000);

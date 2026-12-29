@@ -45,7 +45,6 @@ async function handle(request: Request): Promise<number> {
     // Meta signed these exact bytes, so a retry brings the same ones. Refusing them forever would only make Meta
     // turn the webhook off, and then every later reel is lost.
     console.error("webhook_invalid_json");
-    return 200;
   }
   const events = parseEvents(json, config().IG_ACCOUNT_ID);
   if (events.length === 0) console.warn("webhook_nothing_for_us");

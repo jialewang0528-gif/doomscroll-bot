@@ -25,7 +25,8 @@ test("sends to the documented endpoint, with the token only in the header and a 
   expect(url.origin + url.pathname).toBe("https://graph.facebook.com/v27.0/17840000000000001/messages");
   expect([...url.searchParams]).toEqual([["appsecret_proof", createHmac("sha256", "test-meta-app-secret-value").update(TOKEN).digest("hex")]]);
   expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
-  expect(init?.method).toBe("POST");
+  expect(init).toMatchObject({ method: "POST", redirect: "error", cache: "no-store" });
+  expect(init?.signal).toBeInstanceOf(AbortSignal);
   expect(JSON.parse(String(init?.body))).toEqual({ recipient: { id: "42" }, message: { text: "Saved" } });
   expect(await outcome("k")).toBe("sent");
 });
