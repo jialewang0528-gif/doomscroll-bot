@@ -40,8 +40,23 @@ const gap = (mention: string, reason: string): Finding => ({ mention, match: "un
 const FAILED_LOOKUP = "Not checked: the lookup did not work. This is a gap, not a result.";
 export const notChecked = (targets: Target[]): Finding[] => targets.map(({ mention }) => gap(mention, FAILED_LOOKUP));
 
+const REFUSED_LOOKUP = "Not checked: the lookup was refused. This is a gap, not a result.";
+
+/** The free tier of Gemini has no web search. GitHub's is free, but a shared name proves little, so it is never more than "uncertain". */
+async function lookUpTool(name: string, options: Options): Promise<Finding> {
+  try {
+    return await lookUpOnWeb(name, options.fetchFn ? { fetchFn: options.fetchFn } : {});
+  } catch (error) {
+    if (!(error instanceof Failure) || error.retry !== "never") throw error;
+  }
+  const { repos } = await searchRepo(name, options);
+  const same = repos.filter((repo) => repo.fullName.split("/")[1]?.toLowerCase() === name.trim().toLowerCase());
+  if (same.length === 0) return gap(name, REFUSED_LOOKUP);
+  return { ...gap(name, "Web search was refused, so only GitHub was searched, by name. The tool in the reel may be another one."), repos: same };
+}
+
 async function lookUp(target: Target, writtenText: string, options: Options): Promise<Finding> {
-  if (target.where === "web") return lookUpOnWeb(target.mention, options.fetchFn ? { fetchFn: options.fetchFn } : {});
+  if (target.where === "web") return lookUpTool(target.mention, options);
   const found = target.ref ? await lookUpRepo(target.ref, writtenText, options) : await searchRepo(target.mention, options);
   return { ...found, mention: target.mention };
 }
@@ -74,7 +89,7 @@ export async function findAll(analysis: Analysis, caption: string | null, option
         failure = reason;
         return;
       }
-      findings[i] = gap(target.mention, "Not checked: the lookup was refused. This is a gap, not a result.");
+      findings[i] = gap(target.mention, REFUSED_LOOKUP);
     }
     onFound?.(findings);
   }));

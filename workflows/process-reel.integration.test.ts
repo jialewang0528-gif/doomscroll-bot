@@ -1,3 +1,4 @@
+import { EXTRAS } from "./schedule.ts";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getHookByToken } from "workflow/api";
 import { db } from "../src/db.ts";
@@ -81,8 +82,9 @@ describe("what he hears, and when", () => {
     const id = await addItem();
     await run(id);
     expect(researchAt).toBe(1);
-    expect(world.asks.filter((ask) => ask.includes("google_search"))).toHaveLength(1);
-    expect((await readItem(id))!.research!.findings.map(({ webSummary }) => webSummary)).toEqual([expect.stringContaining("did not work"), expect.stringContaining("refused")]);
+    // GitHub is asked again while it is down, and a refused search costs nothing, so it is simply asked first each time.
+    expect(world.asks.filter((ask) => ask.includes("google_search"))).toHaveLength(EXTRAS.length + 1);
+    expect((await readItem(id))!.research!.findings.map(({ webSummary }) => webSummary)).toEqual([expect.stringContaining("did not work"), expect.stringContaining("did not work")]);
   });
 
   /** Reading takes this long, and he is told that it is slow after a tenth of a second. */

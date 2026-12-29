@@ -66,7 +66,7 @@ async function gemini(): Promise<string> {
   if ([400, 401, 403].includes(status)) throw new Stop("Google refused GEMINI_API_KEY. Make a new key in Google AI Studio > API keys, and put it in .env.local and in your host's settings.");
   if (status === 404) throw new Stop(`Google no longer offers ${GEMINI_MODEL}. Update the bot: SETUP.md, "Update to a newer version".`);
   if (status !== 200) throw new Stop("Google did not answer. Try again in a few minutes.");
-  return `works with ${GEMINI_MODEL}. If your Google project is on the free tier, it has no Google Search, so only GitHub repos get looked up. A key does not show its tier: see Projects in Google AI Studio.`;
+  return `works with ${GEMINI_MODEL}. If your Google project is on the free tier, it has no Google Search, so tools are only looked for on GitHub, by name. A key does not show its tier: see Projects in Google AI Studio.`;
 }
 
 async function token(): Promise<string> {

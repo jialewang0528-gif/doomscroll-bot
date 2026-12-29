@@ -25,7 +25,7 @@ Each copy serves one person. You need a second Instagram account, a Meta develop
 [SETUP.md](SETUP.md) walks through it step by step.
 
 Hosting is meant to fit the free plans of Vercel and Neon. Gemini has a free tier, but it leaves out Google Search, so
-only GitHub repos get looked up, and Google may use what you send to improve its products. Check each service's current prices and limits.
+tools are only looked for on GitHub, by name, and Google may use what you send to improve its products. Check each service's current prices and limits.
 
 ## Safety
 

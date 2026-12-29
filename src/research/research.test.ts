@@ -185,8 +185,25 @@ describe("researching a whole reel", () => {
       expect(failure).toBeNull();
       expect(findings[0]!.webSummary).toBe("Not checked: the lookup was refused. This is a gap, not a result.");
       await findAll(reel, null, { fetchFn, known: findings });
-      expect(fetchFn).toHaveBeenCalledTimes(1);
+      // One question to Google and one to GitHub, which knows nothing by that name.
+      expect(fetchFn).toHaveBeenCalledTimes(2);
     });
+
+  test("without a web search, a tool is looked for on GitHub by its exact name, and is never more than uncertain", async () => {
+    const reel = analysis({ mentions: [{ name: "Tool", kind: "tool", urlSeen: null }] });
+    const gemini = () => Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429 });
+    const fetchFn = world({ gemini, search: [repo("acme/tool", { stars: 90_000 }), repo("acme/tool-kit")] });
+    const { findings, failure } = await findAll(reel, null, { fetchFn, now });
+    expect(failure).toBeNull();
+    expect(findings).toMatchObject([{ mention: "Tool", match: "uncertain", webSummary: expect.stringContaining("may be another one") }]);
+    expect(findings[0]!.repos.map(({ fullName }) => fullName)).toEqual(["acme/tool"]);
+  });
+
+  test("a tool is tried again when GitHub is down too", async () => {
+    const reel = analysis({ mentions: [{ name: "Tool", kind: "tool", urlSeen: null }] });
+    const fetchFn: typeof fetch = async (url) => (String(url).includes("googleapis") ? Response.json({ error: { code: "x" } }, { status: 403 }) : new Response("", { status: 503 }));
+    expect((await findAll(reel, null, { fetchFn, now })).failure).toMatchObject({ retry: "wait" });
+  });
 
   test("a long list is capped, and the rest is named as not checked", async () => {
     const reel = analysis({ mentions: Array.from({ length: 12 }, (_, i) => ({ name: `tool${i}`, kind: "github_repo" as const, urlSeen: null })) });

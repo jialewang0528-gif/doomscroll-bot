@@ -296,7 +296,7 @@ const ROTATE = 'Then replace the secrets it may have seen: SETUP.md, "If a wrong
 test("a working Gemini key still says what a free one cannot do", async () => {
   await ready();
   await run();
-  expect(lines).toContain(`OK    Gemini key: works with ${GEMINI_MODEL}. If your Google project is on the free tier, it has no Google Search, so only GitHub repos get looked up. A key does not show its tier: see Projects in Google AI Studio.`);
+  expect(lines).toContain(`OK    Gemini key: works with ${GEMINI_MODEL}. If your Google project is on the free tier, it has no Google Search, so tools are only looked for on GitHub, by name. A key does not show its tier: see Projects in Google AI Studio.`);
 });
 
 test("a webhook registered at another address is named, and that server is never contacted", async () => {
