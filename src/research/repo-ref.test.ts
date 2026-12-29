@@ -1,0 +1,41 @@
+import { expect, test } from "vitest";
+import { isWrittenIn, looksAlike, parseRepo, repoUrlsIn } from "./repo-ref.ts";
+
+const ref = { owner: "vercel", name: "next.js" };
+
+test.each([
+  "vercel/next.js", "github.com/vercel/next.js", "https://github.com/vercel/next.js", "http://www.GitHub.com/vercel/next.js/tree/main?x=1#y",
+  "https://github.com/vercel/next.js.git", " github.com/vercel/next.js. ",
+])("%s is a repo", (text) => expect(parseRepo(text)).toEqual(ref));
+
+test.each([
+  null, "", "next.js", "github.com/vercel", "https://github.com/", "https://evil.com/vercel/next.js", "https://github.com.evil.com/a/b",
+  "https://evilgithub.com/a/b", "https://gist.github.com/a/b", "https://user@github.com/a/b", "https://github.com:8443/a/b", "javascript://github.com/a/b",
+  "github.com/../users", "github.com/a/..", "a/b c", "github.com/-a/b", "github.com/a--b/c", `github.com/${"a".repeat(40)}/b`, `github.com/a/${"b".repeat(101)}`,
+  "github.com/v\u0435rcel/next.js", "github.com/vercel/n\u0435xt.js", "github.com/a%2f..%2fb/c", "github.com/a/b%00",
+])("%j is not a repo", (text) => expect(parseRepo(text)).toBeNull());
+
+test("finds written URLs, and not lookalike hosts or letters", () => {
+  const text = "Go: https://github.com/vercel/next.js, (github.com/a/b) evilgithub.com/x/y https://evil.com/github.com/x/y github.com/a/b\u0430c";
+  expect(repoUrlsIn(text)).toEqual([ref, { owner: "a", name: "b" }]);
+});
+
+test.each([
+  ["git clone https://github.com/vercel/next.js.git", true],
+  ["try vercel/next.js.", true],
+  ["VERCEL/NEXT.JS", true],
+  ["vercel/next.js-fake", false],
+  ["evil-vercel/next.js", false],
+  ["vercel/next.js.evil", false],
+  ["vercel/next-js", false],
+  ["x/vercel/next.js", false],
+  ["v\u0435rcel/next.js", false],
+])("%j shows vercel/next.js: %s", (text, expected) => expect(isWrittenIn(ref, text)).toBe(expected));
+
+test("lookalike names", () => {
+  expect(looksAlike("langchaln-ai/langchain", "langchain-ai/langchain")).toBe(true);
+  expect(looksAlike("facebock/react", "facebook/react")).toBe(true);
+  expect(looksAlike("rnicrosoft/vscode", "microsoft/vscode")).toBe(true);
+  expect(looksAlike("someone/react", "facebook/react")).toBe(false);
+  expect(looksAlike("Facebook/React", "facebook/react")).toBe(false);
+});
