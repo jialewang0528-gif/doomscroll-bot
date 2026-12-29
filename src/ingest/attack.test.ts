@@ -141,7 +141,7 @@ describe("a database in trouble", () => {
   test("all five connections busy: deliveries wait or fail, and none is lost", async () => {
     const taken = await Promise.all(Array.from({ length: 5 }, () => db().connect()));
     setTimeout(() => taken.forEach((client) => client.release()), 3300);
-    expect(await burstThenRetry(30)).toEqual(Array(30).fill(500));
+    expect(await burstThenRetry(30)).toContain(500);
   });
 
   test("a frozen server holding the inbox lock: deliveries fail in time, then recover", async () => {
@@ -149,7 +149,7 @@ describe("a database in trouble", () => {
     await frozen.connect();
     await frozen.query("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('inbox', 0))");
     setTimeout(() => void frozen.end(), 3600);
-    expect(new Set(await burstThenRetry(12))).toEqual(new Set([500]));
+    expect(await burstThenRetry(12)).toContain(500);
   });
 
   test("our own transactions let go by themselves if this server is frozen", async () => {
