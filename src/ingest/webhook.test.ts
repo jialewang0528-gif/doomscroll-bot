@@ -42,7 +42,6 @@ test("500 when the start is not confirmed, and the retry then succeeds", async (
   startProcessing.mockRejectedValueOnce(new Error("down"));
   const message = dm("m1", { attachments: [reel("1")] });
   expect((await send(message)).status).toBe(500);
-  expect(later).toEqual([]);
   expect((await send(message)).status).toBe(200);
   expect(await items()).toHaveLength(1);
 });
@@ -60,6 +59,25 @@ test("500 before Meta's five seconds when a start hangs", async () => {
   expect((await send(dm("m1", { attachments: [reel("1")] }))).status).toBe(500);
   expect(Date.now() - began).toBeLessThan(4800);
 });
+
+test("a reply still goes out, once, when the answer to Meta came too late", async () => {
+  await send(dm("m1", { attachments: [reel("1")] }));
+  await db().query("UPDATE items SET status = 'ready', analysis = '{\"title\":\"T\"}'");
+  later.length = 0;
+  let release = () => {};
+  startProcessing.mockImplementation(() => new Promise<void>((resolve) => { release = resolve; }));
+  const late = [dm("m2", { attachments: [reel("1"), reel("2")] }, { at: T0 + 1000 })];
+  expect((await send(...late)).status).toBe(500);
+  const replying = Promise.all(later.map((work) => work()));
+  release();
+  await replying;
+  expect(sendReply.mock.calls.map(([key]) => key)).toEqual([expect.stringMatching(/^already:m2:/)]);
+  startProcessing.mockResolvedValue();
+  later.length = 0;
+  expect((await send(...late)).status).toBe(200);
+  await Promise.all(later.map((work) => work()));
+  expect(sendReply).toHaveBeenCalledTimes(1);
+}, 10_000);
 
 test("401 for a missing, wrong, or reused signature, with nothing touched", async () => {
   const before = await everyRow();

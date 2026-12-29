@@ -303,6 +303,16 @@ describe("every copy of a reel counts", () => {
     expect(runs).toHaveLength(1);
   });
 
+  test("a redelivery whose media id now belongs to a finished item still starts its own", async () => {
+    const { runs, start } = fakeRunner();
+    await deliver(start, shared("m1", "9"));
+    await finish("ready");
+    const unnamed = dm("m2", { attachments: [{ type: "video", payload: { url: "https://scontent.cdninstagram.com/a.mp4" } }] }, { at: T0 + 1000 });
+    await expect(deliver(async () => { throw new Error("crash"); }, unnamed)).rejects.toThrow();
+    await deliver(start, shared("m2", "9", T0 + 1000));
+    expect(runs).toContain(`${(await items()).find((item) => item.mid === "m2").id}:1`);
+  });
+
   test("a redelivery whose media id now belongs to another, failed item is quietly accepted", async () => {
     const { start } = fakeRunner();
     const unnamed = dm("m2", { attachments: [{ type: "ig_post", payload: { title: "x", url: "https://scontent.cdninstagram.com/a.mp4" } }] }, { at: T0 + 1000 });
@@ -338,6 +348,10 @@ describe("answers to typed messages", () => {
     expect(await say("q1", "would this work for the econ deck?", T0 + 90_000)).toEqual([]);
     expect(await deliver(start, dm("q2", { text: "is this real?" }, { at: T0 + 500_000 }), shared("m2", "2", T0 + 560_000))).toEqual([]);
     expect(await say("q3", "is this real?", T0 + 700_000)).toHaveLength(1);
+  });
+
+  test("a question about a link we cannot read gets the line about the link, and only that", async () => {
+    expect(await say("l", "is this legit? https://www.tiktok.com/@a/video/73")).toMatchObject([{ key: "link:l" }]);
   });
 
   test("a link we cannot read says what works instead, and a pasted reel link is still saved", async () => {

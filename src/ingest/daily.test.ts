@@ -169,6 +169,16 @@ describe("stuck items", () => {
     expect(runs).toEqual([`${(await items())[0].id}:1`, `${(await items())[0].id}:2`]);
   });
 
+  test("the record that a run was let in is kept until its death is noticed, however late that is", async () => {
+    const { start } = fakeRunner();
+    await deliver(start, share(1));
+    await db().query("UPDATE settings SET updated_at = now() - interval '4 days', expires_at = now() - interval '2 days'");
+    // On this day the check for dead runs failed, and only the later job ran.
+    await startWaiting(start);
+    await restartStuck();
+    expect(await items()).toMatchObject([{ status: "received", attempt: 2 }]);
+  });
+
   test("a run that never begins gets three attempts, and then an ending instead of waiting forever", async () => {
     const { runs, start } = fakeRunner();
     await deliver(start, share(1));
@@ -240,7 +250,11 @@ describe("trouble with Instagram access", () => {
     for (let day = 0; day < 3; day++) await expect(failing("instagram_token_expires_soon")).rejects.toThrow("instagram_token_expires_soon");
     expect(mocks.sendReply.mock.calls).toEqual([[expect.stringMatching(/^alert:/), OWNER,
       "My Instagram access ends within two weeks. Make a new token in the Meta App Dashboard, or I'll stop replying."]]);
-    await db().query("UPDATE replies SET reply_key = 'alert:before', claimed_at = now() - interval '8 days'");
+    const lastTold = (days: number) => db().query("UPDATE replies SET reply_key = 'alert:before', claimed_at = now() - $1 * interval '1 day'", [days]);
+    await lastTold(6);
+    await expect(failing("instagram_token_rejected")).rejects.toThrow();
+    expect(mocks.sendReply).toHaveBeenCalledTimes(1);
+    await lastTold(8);
     await expect(failing("instagram_token_rejected")).rejects.toThrow();
     expect(mocks.sendReply.mock.calls[1]![2]).toBe("My daily Instagram check failed. If I stop replying, make a new token in the Meta App Dashboard.");
   });

@@ -56,9 +56,11 @@ async function handle(request: Request): Promise<number> {
   const dropped = new Set<Dropped>();
   const events = parseEvents(json, config().IG_ACCOUNT_ID, dropped);
   if (events.length === 0) console.warn("webhook_nothing_for_us", [...dropped].join() || "empty");
-  const { replies, complete } = await receive(events, startProcessing);
-  if (replies.length > 0) after(() => sendAll(replies));
-  return complete ? 200 : 500;
+  const received = receive(events, startProcessing);
+  // Registered before waiting: if the answer comes too late, the saving still finishes and its replies still go out.
+  // A redelivery would not bring them back, because by then the message is known.
+  after(() => received.then(({ replies }) => sendAll(replies), () => {}));
+  return (await received).complete ? 200 : 500;
 }
 
 async function sendAll(replies: Reply[]): Promise<void> {
