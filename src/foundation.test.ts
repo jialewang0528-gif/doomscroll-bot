@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { parseConfig } from "./config.ts";
 import { db, inTransaction } from "./db.ts";
 
@@ -35,4 +35,21 @@ test("a connection killed mid-transaction rejects, and the pool still works", as
 test("the test database counts characters like production, not bytes", async () => {
   const { rows } = await db().query("SELECT current_setting('server_encoding') AS encoding, length('火锅🔥') AS length");
   expect(rows[0]).toEqual({ encoding: "UTF8", length: 3 });
+});
+
+test("a blank optional setting counts as not set, and a blank required one is named", () => {
+  const good = { ...process.env, GITHUB_TOKEN: "", DAILY_ITEM_CAP: " " };
+  expect(parseConfig(good)).toMatchObject({ DAILY_ITEM_CAP: 50 });
+  expect(parseConfig(good).GITHUB_TOKEN).toBeUndefined();
+  expect(() => parseConfig({ ...good, CRON_SECRET: "" })).toThrow("Missing or invalid settings: CRON_SECRET");
+});
+
+test("the server checks its settings when it starts", async () => {
+  vi.stubEnv("NEXT_RUNTIME", "nodejs");
+  vi.stubEnv("CRON_SECRET", "");
+  vi.resetModules();
+  const { register } = await import("../instrumentation.ts");
+  await expect(register()).rejects.toThrow("CRON_SECRET");
+  vi.unstubAllEnvs();
+  await expect(register()).resolves.toBeUndefined();
 });

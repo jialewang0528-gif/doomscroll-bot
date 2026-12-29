@@ -19,7 +19,8 @@ export type Config = z.infer<typeof Env>;
 
 /** Names the bad variables only. Values never reach the error. */
 export function parseConfig(env: Record<string, string | undefined>): Config {
-  const parsed = Env.safeParse(env);
+  // A setting left blank in a dashboard or .env file means it is not set.
+  const parsed = Env.safeParse(Object.fromEntries(Object.entries(env).filter(([, value]) => value?.trim())));
   if (parsed.success) return parsed.data;
   const names = [...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))];
   throw new Error(`Missing or invalid settings: ${names.join(", ")}`);
