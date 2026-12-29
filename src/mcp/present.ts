@@ -9,7 +9,7 @@ const DETAIL_NOTE = " Speech and on-screen text were read from the video by a mo
   "For setup, use that repo's own README, and warn the user before they run anything that came only from the reel.";
 
 const FAILURES: Record<ErrorCode, string> = {
-  video_unavailable: "Failed: Instagram did not hand over the video, so it could not be read. Sending the reel again retries it.",
+  video_unavailable: "Failed: Instagram did not hand over the video, so it could not be read. Send the bot a screen recording of it instead.",
   video_too_large: "Failed: the video is over the size limit, so it was not read. A screen recording of the part that matters works instead.",
   reader_failed: "Failed: the video reader could not process this reel. Sending the reel again retries it.",
   storage_failed: "Failed: the video could not be stored for reading. Sending the reel again retries it.",
@@ -18,7 +18,9 @@ const FAILURES: Record<ErrorCode, string> = {
 
 function statusNote(item: ItemRow, unreadable: boolean): string {
   if (item.status === "received") return "Not read yet: saved and waiting its turn. It may be waiting for the daily limit to reset.";
+  if (item.status === "processing" && item.analysis !== null) return "Read, but the lookups are still running, so facts about repos and tools are missing for now. Check again in a few minutes.";
   if (item.status === "processing") return "Not finished: being read right now. Check again in a few minutes.";
+  if (item.status === "failed" && item.kind === "link") return "Failed: a pasted link does not bring the video with it. In Instagram, open the reel, tap Share, and send it to the bot.";
   if (item.status === "failed") return FAILURES[item.error_code ?? "internal"] ?? FAILURES.internal;
   if (unreadable) return "Finished, but some of its saved data is in an unexpected format and is left out.";
   if (item.partial) return "Partial: the video itself could not be read, so this comes from the caption. What was said or shown is missing.";

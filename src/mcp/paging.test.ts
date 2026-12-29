@@ -24,7 +24,7 @@ test.each<[string, Record<string, unknown>]>([
 ])("%s %o: whatever stays is seen exactly once, while reels come and go", async (name, args) => {
   const reels = fc.uniqueArray(reel, { selector: ({ id }) => id, minLength: 1, maxLength: 25 });
   await fc.assert(fc.asyncProperty(reels, fc.array(fc.array(step, { maxLength: 4 }), { maxLength: 12 }), fc.integer({ min: 1, max: 6 }), async (start, rounds, limit) => {
-    await db().query("TRUNCATE items");
+    await db().query("TRUNCATE items CASCADE");
     await Promise.all(start.map(add));
     const stays = new Set(start.map(({ id }) => id));
     const change = async (round: (typeof rounds)[number]) => Promise.all(round.map(async (one) => {

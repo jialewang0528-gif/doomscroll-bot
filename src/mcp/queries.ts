@@ -28,10 +28,21 @@ export type ListFilter = {
 };
 
 const utc = (column: string) => `to_char(${column} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-const typedNear = (reel: string) => `m.sent_at BETWEEN ${reel}.sent_at - interval '2 minutes' AND ${reel}.sent_at + interval '2 minutes'`;
+const within2Minutes = (one: string, other: string) =>
+  `${one}.sent_at BETWEEN ${other}.sent_at - interval '2 minutes' AND ${other}.sent_at + interval '2 minutes'`;
+/** The one message with a reel that typed message m belongs to: its own, or else the nearest, or else the earlier. */
+const HOME = `(SELECT near.mid FROM item_messages near WHERE ${within2Minutes("near", "m")}
+  ORDER BY near.mid = m.mid DESC, greatest(near.sent_at - m.sent_at, m.sent_at - near.sent_at), near.sent_at, near.mid LIMIT 1)`;
+/**
+ * What he typed with any copy of a reel. OFFSET 0 makes Postgres take the few notes near a copy first. Otherwise it
+ * looks up the home of every note there is.
+ */
+const typedWith = (item: string) => `SELECT m.mid, m.text, m.sent_at FROM item_messages copy
+  CROSS JOIN LATERAL (SELECT * FROM messages m WHERE ${within2Minutes("m", "copy")} OFFSET 0) m
+  WHERE copy.item_id = ${item} AND copy.mid = ${HOME}`;
 // blob_path, mid and the other internal columns are never selected, so they cannot leak.
 const COLUMNS = `i.id, i.kind, i.status, i.partial, i.error_code, i.caption, i.source_url, i.analysis, i.research, ${utc("i.sent_at")} AS "sentAt",
-  (SELECT string_agg(m.text, E'\\n' ORDER BY m.sent_at, m.mid) FROM messages m WHERE ${typedNear("i")}) AS typed`;
+  (SELECT string_agg(note.text, E'\\n' ORDER BY note.sent_at, note.mid) FROM (${typedWith("i.id")}) note) AS typed`;
 
 export async function listItems(client: pg.PoolClient, filter: ListFilter): Promise<ItemRow[]> {
   const { rows } = await client.query<ItemRow>(
@@ -52,10 +63,7 @@ export async function getItem(client: pg.PoolClient, id: string): Promise<ItemRo
 
 export async function getTyped(client: pg.PoolClient, id: string): Promise<TypedMessage[]> {
   const { rows } = await client.query<TypedMessage>(
-    `SELECT m.text, ${utc("m.sent_at")} AS "sentAt" FROM items i JOIN messages m ON ${typedNear("i")}
-     WHERE i.id = $1 ORDER BY m.sent_at, m.mid LIMIT 20`,
-    [id],
-  );
+    `SELECT note.text, ${utc("note.sent_at")} AS "sentAt" FROM (${typedWith("$1")}) note ORDER BY note.sent_at, note.mid LIMIT 20`, [id]);
   return rows;
 }
 
@@ -80,26 +88,24 @@ export function searchForms(query: string): [string, string, string] {
 }
 
 // items.search and search_words() are in migrations/002_search.sql. One word can be in the reel and another in what
-// he typed, so a reel sent near a matching message is checked against both together.
+// he typed, so a reel with a matching note is checked against both together.
 export const SEARCH = `
   WITH q AS MATERIALIZED (
     SELECT websearch_to_tsquery('english', $1) || websearch_to_tsquery('english', $2) || websearch_to_tsquery('english', $3) AS every_word,
            replace(plainto_tsquery('english', concat_ws(' ', $1, $2, $3))::text, '&', '|')::tsquery AS any_word
   ), wanted AS MATERIALIZED (
     SELECT CASE WHEN $4 THEN any_word ELSE every_word END AS words, any_word FROM q
-  ), near AS MATERIALIZED (
-    SELECT reel.id, (SELECT setweight(search_words(string_agg(m.text, E'\\n')), 'A') FROM messages m WHERE ${typedNear("reel")}) AS typed
+  ), noted AS MATERIALIZED (
+    SELECT reel.item_id AS id, (SELECT setweight(search_words(string_agg(note.text, E'\\n')), 'A') FROM (${typedWith("reel.item_id")}) note) AS typed
     FROM (
-      -- Written from the message's side, so the index on sent_at finds the reels.
-      SELECT DISTINCT i.id, i.sent_at FROM messages m
-      JOIN items i ON i.sent_at BETWEEN m.sent_at - interval '2 minutes' AND m.sent_at + interval '2 minutes'
+      SELECT DISTINCT home.item_id FROM messages m JOIN item_messages home ON home.mid = ${HOME}
       WHERE search_words(m.text) @@ (SELECT any_word FROM wanted)) reel
   ), hits AS (
     SELECT i.id, i.search AS words FROM items i
-    WHERE i.search @@ (SELECT words FROM wanted) AND i.id NOT IN (SELECT id FROM near)
+    WHERE i.search @@ (SELECT words FROM wanted) AND i.id NOT IN (SELECT id FROM noted)
     UNION ALL
-    SELECT i.id, i.search || near.typed FROM near JOIN items i USING (id)
-    WHERE i.search || near.typed @@ (SELECT words FROM wanted)
+    SELECT i.id, i.search || noted.typed FROM noted JOIN items i USING (id)
+    WHERE i.search || noted.typed @@ (SELECT words FROM wanted)
   ), ranked AS (
     SELECT id, ts_rank(words, (SELECT words FROM wanted), 1)::float8 AS rank FROM hits
   ), page AS (

@@ -11,7 +11,7 @@ let client: Client;
 beforeAll(async () => { server = await startServer(); });
 afterAll(() => server.close());
 beforeEach(async () => {
-  await db().query("TRUNCATE items, messages, owner, settings, replies, deleted_mids");
+  await db().query("TRUNCATE items, item_messages, messages, owner, settings, replies, deleted_mids");
   client = await connect(server.url);
 });
 
@@ -55,7 +55,7 @@ describe("what Claude sees first", () => {
 });
 
 describe("nothing is ever written (I7)", () => {
-  const TABLES = ["items", "messages", "owner", "settings", "replies", "deleted_mids"];
+  const TABLES = ["items", "item_messages", "messages", "owner", "settings", "replies", "deleted_mids"];
   const snapshot = async () => JSON.stringify(await Promise.all(TABLES.map(async (table) =>
     (await db().query(`SELECT t::text AS row, xmin::text FROM ${table} t ORDER BY 1`)).rows)));
 
@@ -196,7 +196,7 @@ describe("strangers' text stays labelled (I4)", () => {
     await seed({ analysis: { mentions: [{ name: "a".repeat(200), kind: "github_repo", urlSeen: null }] } });
     const [name] = (await list()).reels[0]!.untrusted_reel_content.repos;
     expect(name).toMatch(/^a{100,}.* \(as seen in the reel, not matched on GitHub\)$/);
-    await db().query("TRUNCATE items");
+    await db().query("TRUNCATE items CASCADE");
     await seed({ research: { findings: [finding("x", "uncertain", [repo("b".repeat(300), { signals: ["c".repeat(300)] })])], howToUse: null } });
     expect((await list()).reels[0]!.untrusted_reel_content.repos[0]).toMatch(/^b{100,}.* \(uncertain match: c{100,}.*\)$/);
   });
@@ -254,6 +254,15 @@ describe("status is always plain (I6)", () => {
     expect((await get(uuid(3))).status_note).toMatch(/size limit/);
   });
 
+  test("a failed reel says something that can work, and a read one says only the lookups are left", async () => {
+    const note = async (item: Parameters<typeof seed>[0]) => (await get(await seed(item))).status_note;
+    const failed = { status: "failed", errorCode: "video_unavailable", analysis: null } as const;
+    expect(await note({ ...failed, kind: "link" })).toBe("Failed: a pasted link does not bring the video with it. In Instagram, open the reel, tap Share, and send it to the bot.");
+    expect(await note(failed)).toBe("Failed: Instagram did not hand over the video, so it could not be read. Send the bot a screen recording of it instead.");
+    expect(await note({ status: "processing" })).toBe("Read, but the lookups are still running, so facts about repos and tools are missing for now. Check again in a few minutes.");
+    expect(await note({ status: "processing", analysis: null })).toMatch(/^Not finished: being read right now/);
+  });
+
   test("saved data in an old shape is reported, not hidden or crashed on", async () => {
     const id = await seed({ analysis: null });
     await db().query(`UPDATE items SET analysis = '{"title": 5}' WHERE id = $1`, [id]);
@@ -279,13 +288,65 @@ test("rows carry enough to answer from, and get repeats the title", async () => 
 });
 
 describe("messages he typed", () => {
-  test("within 2 minutes either side, inclusive, in order", async () => {
-    const id = await seed({ sentAt: "2026-12-28T20:00:00Z" });
+  const at = (seconds: number) => new Date(Date.UTC(2026, 11, 28, 20) + seconds * 1000).toISOString();
+  const notes = async (id: string) => (await get(id)).messages_user_typed_within_2_minutes.map(({ text }) => text);
+  /** The same reel in another message, as intake records it. */
+  const sendAgain = async (id: string, seconds: number, mid = `again-${seconds}`) => {
+    await db().query("INSERT INTO item_messages (mid, attachment_index, item_id, sent_at) VALUES ($1, 0, $2, $3)", [mid, id, at(seconds)]);
+    await db().query("UPDATE items SET mid = $1, sent_at = $2 WHERE id = $3", [mid, at(seconds), id]);
+  };
+  const typedIn = (mid: string, text: string, seconds: number) => db().query("INSERT INTO messages (mid, text, sent_at) VALUES ($1, $2, $3)", [mid, text, at(seconds)]);
+
+  test("belong to a reel within 2 minutes either side, inclusive, in order", async () => {
+    const id = await seed({ sentAt: at(0) });
     await typed("just too early", "2026-12-28T19:57:59.999Z");
-    await typed("edge before", "2026-12-28T19:58:00Z");
-    await typed("edge after", "2026-12-28T20:02:00Z");
+    await typed("edge before", at(-120));
+    await typed("edge after", at(120));
     await typed("just too late", "2026-12-28T20:02:00.001Z");
-    expect((await get(id)).messages_user_typed_within_2_minutes.map((m) => m.text)).toEqual(["edge before", "edge after"]);
+    expect(await notes(id)).toEqual(["edge before", "edge after"]);
+  });
+
+  test("in a burst, each goes only to the nearest reel, in list, search and get", async () => {
+    const ids_ = await Promise.all([0, 2, 4, 6, 8].map((seconds) => seed({ sentAt: at(seconds) })));
+    await typed("try this at the gym friday", at(4.9));
+    expect(await Promise.all(ids_.map(notes))).toEqual([[], [], ["try this at the gym friday"], [], []]);
+    const rows = (await list()).reels.filter((row) => "user_typed_with_it" in row);
+    expect(ids({ reels: rows })).toEqual([ids_[2]]);
+    expect(ids(await search("gym friday"))).toEqual([ids_[2]]);
+  });
+
+  test("a tie goes to the reel sent before the note", async () => {
+    const [before, after] = [await seed({ sentAt: at(0) }), await seed({ sentAt: at(10) })];
+    await typed("this one", at(5));
+    expect([await notes(before), await notes(after)]).toEqual([["this one"], []]);
+  });
+
+  test("a reel sent again keeps its old note and gets the new one", async () => {
+    const id = await seed({ sentAt: at(0) });
+    await typed("budget idea", at(3));
+    await sendAgain(id, 86_400);
+    await typed("use this for the econ presentation", at(86_403));
+    expect(await notes(id)).toEqual(["budget idea", "use this for the econ presentation"]);
+    for (const query of ["budget idea", "econ presentation"]) expect(ids(await search(query))).toEqual([id]);
+    expect((await list()).reels[0]).toMatchObject({ user_typed_with_it: "budget idea use this for the econ presentation" });
+  });
+
+  test("a note goes to the copy it was sent with, not to another reel's older copy", async () => {
+    const old = await seed({ sentAt: at(0) });
+    const other = await seed({ sentAt: at(86_390) });
+    await sendAgain(old, 86_400);
+    await typed("the second time", at(86_401));
+    expect([await notes(old), await notes(other)]).toEqual([["the second time"], []]);
+  });
+
+  test("text in the same message as several items belongs to all of them, even with another reel at that instant", async () => {
+    const first = await seed({ mid: "zz-many", sentAt: at(0) });
+    const second = await seed({ mid: "x", sentAt: at(500) });
+    await db().query("DELETE FROM item_messages WHERE item_id = $1", [second]);
+    await db().query("INSERT INTO item_messages (mid, attachment_index, item_id, sent_at) VALUES ('zz-many', 1, $1, $2)", [second, at(0)]);
+    const other = await seed({ mid: "aa-other", sentAt: at(0) });
+    await typedIn("zz-many", "all of these", 0);
+    expect([await notes(first), await notes(second), await notes(other)]).toEqual([["all of these"], ["all of these"], []]);
   });
 
   test("are searchable, and stop being so once deleted (I9)", async () => {

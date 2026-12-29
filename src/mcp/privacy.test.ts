@@ -12,7 +12,7 @@ const spies = (["log", "info", "warn", "error", "debug", "trace"] as const).map(
   vi.spyOn(console, level).mockImplementation((...parts: unknown[]) => { seen.push(inspect(parts, { depth: 8 })); }));
 
 const COLUMNS = {
-  items: ["mid", "content_key", "blob_path", "source_url", "search_text"], messages: ["mid"], owner: ["sender_id"],
+  items: ["mid", "content_key", "blob_path", "source_url", "search_text"], messages: ["mid"], item_messages: ["mid"], owner: ["sender_id"],
   settings: ["key", "value"], replies: ["reply_key"], deleted_mids: ["mid"],
 };
 const marker = (table: string, column: string) => `leak-${table}-${column}`;
@@ -50,6 +50,7 @@ test("no internal column, setting, or environment value ever appears in a respon
   await seed({ caption: "findme", sourceUrl: `https://www.instagram.com/reel/abc/?igsh=${marker("items", "source_url")}` });
   await typed("hello", "2026-12-28T20:00:00Z");
   await db().query("UPDATE messages SET mid = $1", [marker("messages", "mid")]);
+  await db().query("UPDATE item_messages SET mid = $1 WHERE item_id = $2", [marker("item_messages", "mid"), id]);
   await db().query("INSERT INTO owner (sender_id) VALUES ($1)", [marker("owner", "sender_id")]);
   await db().query("INSERT INTO settings (key, value) VALUES ($1, $2)", [marker("settings", "key"), marker("settings", "value")]);
   await db().query("INSERT INTO replies (reply_key) VALUES ($1)", [marker("replies", "reply_key")]);

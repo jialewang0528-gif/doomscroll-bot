@@ -10,7 +10,7 @@ let id: string;
 let before: string;
 const log = vi.spyOn(console, "error").mockImplementation(() => {});
 const DETAIL = /at .*\.(ts|js):\d|node_modules|SELECT |sqlstate|postgres|ECONN|TypeError|syntax error|relation "|column "/i;
-const TABLES = ["items", "messages", "owner", "settings", "replies", "deleted_mids"];
+const TABLES = ["items", "item_messages", "messages", "owner", "settings", "replies", "deleted_mids"];
 const snapshot = async () => JSON.stringify(await Promise.all(TABLES.map(async (table) =>
   (await db().query(`SELECT t::text AS row, xmin::text FROM ${table} t ORDER BY 1`)).rows)));
 
