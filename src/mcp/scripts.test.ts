@@ -83,7 +83,7 @@ describe("new-secrets", () => {
     expect(await cli(dir)).toBe("Stopped: .env.mcp-key.local does not hold a key from this script. Delete it and run this again.\n");
     await expect(stat(join(dir, ENV_FILE))).rejects.toThrow("ENOENT");
     await rm(join(dir, KEY_FILE));
-    expect(await cli(dir)).toContain("Next: open .env.mcp-key.local and paste the key into Claude.");
+    expect(await cli(dir)).toMatch(/Add custom connector[\s\S]*Name: +Authorization\n +Value: +Bearer KEY .*\.env\.mcp-key\.local/);
     await rm(join(dir, KEY_FILE));
     expect(await cli(dir)).toContain("delete the MCP_KEY_SHA256 line from .env.local and run this again");
   });
@@ -102,8 +102,8 @@ describe("new-secrets", () => {
     expect(stdout.trim().split("\n")).toHaveLength(4);
     const example = parseEnv(await readFile(join(ROOT, ".env.example"), "utf8"));
     const settings = (await readFile(join(ROOT, "src/config.ts"), "utf8")).match(/^ {2}[A-Z][A-Z0-9_]+(?=:)/gm)!.map((name) => name.trim());
-    // Only scripts/migrate.ts reads the direct address, so the app's own settings do not list it.
-    expect(Object.keys(example).sort()).toEqual([...new Set([...settings, "DATABASE_URL_UNPOOLED"])].sort());
+    // Only the scripts read these two, so the app's own settings do not list them.
+    expect(Object.keys(example).sort()).toEqual([...new Set([...settings, "DATABASE_URL_UNPOOLED", "META_APP_ID"])].sort());
     expect(Object.values(example).join("")).toBe("");
   });
 });

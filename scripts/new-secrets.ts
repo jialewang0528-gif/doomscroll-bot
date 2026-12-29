@@ -7,6 +7,18 @@ import { parseEnv } from "node:util";
 export const ENV_FILE = ".env.local";
 export const KEY_FILE = ".env.mcp-key.local";
 
+const CONNECT = `
+Next: add the other settings from .env.example to ${ENV_FILE}. SETUP.md says where each one comes from.
+
+After you deploy, connect Claude:
+  1. Open https://claude.ai/customize/connectors and choose Add > Add custom connector.
+  2. Enter https://YOUR-APP/api/mcp and click Continue.
+  3. Under Request headers, add this header:
+       Name:   Authorization
+       Value:  Bearer KEY     (the word Bearer, one space, then the key from ${KEY_FILE})
+     If you see API key instead, enter the key alone and set "Send as" to "Authorization: Bearer".
+  4. Click Add.`;
+
 const random = (bytes: number) => randomBytes(bytes).toString("base64url");
 const SECRETS: Record<string, () => string> = {
   META_VERIFY_TOKEN: () => random(32),
@@ -59,9 +71,7 @@ if (import.meta.main) {
     console.log(`Added to ${ENV_FILE}: ${added.join(", ") || "nothing"}`);
     console.log(`Already set, left alone: ${kept.join(", ") || "none"}`);
     const key = await readIfPresent(join(process.cwd(), KEY_FILE));
-    console.log(key
-      ? `Next: open ${KEY_FILE} and paste the key into Claude. Then add the other settings listed in .env.example.`
-      : `The key file is gone, and only its hash is saved. To make a new key, delete the MCP_KEY_SHA256 line from ${ENV_FILE} and run this again.`);
+    console.log(key ? CONNECT : `The key file is gone, and only its hash is saved. To make a new key, delete the MCP_KEY_SHA256 line from ${ENV_FILE} and run this again.`);
   } catch (error) {
     console.error(`Stopped: ${error instanceof Error ? error.message : "unknown error"}`);
     process.exitCode = 1;
