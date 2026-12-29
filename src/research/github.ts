@@ -3,7 +3,7 @@ import { config } from "../config.ts";
 import { Failure, guarded, httpFailure } from "../media/failure.ts";
 import type { Research } from "../types.ts";
 import { storable } from "../analyze/text.ts";
-import { isWrittenIn, looksAlike, parseRepo, refKey, sameName, type RepoRef } from "./repo-ref.ts";
+import { isWrittenIn, nearName, nearNameTerms, nearOwner, parseRepo, refKey, sameName, type RepoRef } from "./repo-ref.ts";
 
 type Finding = Research["findings"][number];
 type RepoFacts = Finding["repos"][number];
@@ -67,13 +67,21 @@ async function github<T>(path: string, schema: z.ZodType<T>, fetchFn: typeof fet
 
 const getRepo = (ref: RepoRef, fetchFn: typeof fetch) => github(`/repos/${ref.owner}/${ref.name}`, Repo, fetchFn);
 
-/** Most-starred first. The name is reduced to plain characters and quoted, so it cannot add search operators. */
-async function searchByName(name: string, fetchFn: typeof fetch): Promise<Repo[]> {
-  const words = name.replace(/[^\w. -]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
-  if (!/[a-z\d]/i.test(words)) return [];
-  const query = new URLSearchParams({ q: `"${words}" in:name`, sort: "stars", order: "desc", per_page: "20" });
+/** Most-starred first. Names are reduced to plain characters and quoted, so they cannot add search operators. */
+async function searchByName(names: string[], fetchFn: typeof fetch): Promise<Repo[]> {
+  const terms = names.map((name) => name.replace(/[^\w. -]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100)).filter((term) => /[a-z\d]/i.test(term));
+  if (terms.length === 0) return [];
+  const query = new URLSearchParams({ q: `${terms.map((term) => `"${term}"`).join(" OR ")} in:name`, sort: "stars", order: "desc", per_page: "50" });
   const result = await github(`/search/repositories?${query}`, SearchResult, fetchFn);
   return (result?.items ?? []).toSorted((a, b) => b.stargazers_count - a.stargazers_count);
+}
+
+/** Repos with this name, or one that is easily mistaken for it. Both searches run at once, so the second costs no time. */
+async function searchAround(name: string, fetchFn: typeof fetch): Promise<Repo[]> {
+  const found = await Promise.all([searchByName([name], fetchFn), searchByName(nearNameTerms(name), fetchFn)]);
+  return found.flat().filter((repo) => sameName(repo.name, name) || nearName(repo.name, name))
+    .toSorted((a, b) => b.stargazers_count - a.stargazers_count)
+    .filter((repo, i, all) => all.findIndex((other) => other.full_name === repo.full_name) === i);
 }
 
 function ago(iso: string, now: Date): string {
@@ -84,9 +92,19 @@ function ago(iso: string, now: Date): string {
   return `${Math.floor(days / 365.25)} years ago`;
 }
 
+const ageInDays = (repo: Repo, now: Date) => Math.max(1, (now.getTime() - Date.parse(repo.created_at)) / DAY_MS);
+
+/** Copies of famous repos are nearly always new or hardly used. So are honest new projects, so this only states it. */
+function newOrLittleUsed(repo: Repo, now: Date): string[] {
+  const isNew = ageInDays(repo, now) < 90;
+  const [created, stars] = [`created ${ago(repo.created_at, now)}`, `${repo.stargazers_count} stars`];
+  if (repo.stargazers_count < 1000) return [isNew ? `New and little used: ${created}, ${stars}` : `Little used: ${stars}`];
+  return isNew ? [`New: ${created}`] : [];
+}
+
 /** Plain facts only. It never says a repo is safe. */
 function signalsFor(repo: Repo, ownerCreatedAt: string | null, now: Date): string[] {
-  const ageDays = Math.max(1, (now.getTime() - Date.parse(repo.created_at)) / DAY_MS);
+  const ageDays = ageInDays(repo, now);
   const stars = repo.stargazers_count;
   const signals = [`Created ${ago(repo.created_at, now)}`];
   signals.push(repo.pushed_at ? `Last push ${ago(repo.pushed_at, now)}` : "Nothing has been pushed to it");
@@ -125,34 +143,34 @@ async function finding(mention: string, match: Finding["match"], repos: Repo[], 
 
 /**
  * Looks up an owner/name. `writtenText` is what was on screen or in the caption.
- * "confirmed" needs the exact owner/name written there: hearing it, or the model saying it, is not enough.
- * It means "this is the repo the reel shows", not that the repo is good.
+ * "confirmed" needs the exact owner/name written there, a repo that is neither new nor little used, and no famous
+ * repo with nearly the same name. It means "this is the repo the reel shows", not that the repo is good.
  */
 export async function lookUpRepo(ref: RepoRef, writtenText: string, options: Options = {}): Promise<Finding> {
   const full = { fetchFn: options.fetchFn ?? fetch, now: options.now ?? new Date() };
   const shown = `${ref.owner}/${ref.name}`;
   const repo = await getRepo(ref, full.fetchFn);
   if (!repo) {
-    const similar = (await searchByName(ref.name, full.fetchFn)).filter((other) => sameName(other.name, ref.name));
-    return finding(shown, "uncertain", similar, full, [`${shown} does not exist on GitHub. This one only has the same name`]);
+    return finding(shown, "uncertain", await searchAround(ref.name, full.fetchFn), full, [`${shown} does not exist on GitHub. This one only has a similar name`]);
   }
-  const others = repo.stargazers_count < 5000 ? await searchByName(ref.name, full.fetchFn) : [];
-  const rival = others.find((other) => other.full_name !== repo.full_name && other.stargazers_count >= Math.max(100, repo.stargazers_count * 20));
-  if (rival && looksAlike(rival.full_name, repo.full_name)) {
-    return finding(shown, "uncertain", [repo, rival], full, [`Its name is almost the same as ${rival.full_name}, which has far more stars. It may be a copy or a misspelling`]);
+  const popular = repo.stargazers_count < 5000 ? await searchAround(ref.name, full.fetchFn) : [];
+  const rivals = popular.filter((other) => other.full_name !== repo.full_name && other.stargazers_count >= Math.max(100, repo.stargazers_count * 20));
+  const original = rivals.find((other) => nearOwner(other.owner.login, repo.owner.login));
+  if (original) {
+    return finding(shown, "uncertain", [repo, original], full, [`Its name is almost the same as ${original.full_name}, which has far more stars. Check which one the reel means`]);
   }
   if (refKey(ref) !== repo.full_name.toLowerCase()) return finding(shown, "likely", [repo], full, [`Shown as ${shown}, but GitHub now redirects that name here`]);
-  const warnings = rival && sameName(rival.name, repo.name) ? [`A far more popular repo has the same name: ${rival.full_name}`] : [];
-  // A misread letter usually lands on nothing, or on a repo that almost nobody uses.
-  const fewUsers = repo.stargazers_count < 50;
-  if (fewUsers) warnings.push("Almost nobody has starred it, so check the spelling against the reel");
-  return finding(shown, isWrittenIn(ref, writtenText) && !fewUsers ? "confirmed" : "likely", [repo], full, warnings);
+  const near = rivals.find((other) => nearName(other.name, repo.name));
+  const same = rivals.find((other) => sameName(other.name, repo.name));
+  const doubts = [...newOrLittleUsed(repo, full.now), ...(near ? [`Check the spelling: ${near.full_name} is far more popular`] : [])];
+  const notes = same ? [`A far more popular repo has the same name: ${same.full_name}`] : [];
+  return finding(shown, isWrittenIn(ref, writtenText) && doubts.length === 0 ? "confirmed" : "likely", [repo], full, [...doubts, ...notes]);
 }
 
 /** Looks up a name with no owner. The best this can be is "likely", because anyone can use the same name. */
 export async function searchRepo(name: string, options: Options = {}): Promise<Finding> {
   const full = { fetchFn: options.fetchFn ?? fetch, now: options.now ?? new Date() };
-  const found = await searchByName(name, full.fetchFn);
+  const found = await searchByName([name], full.fetchFn);
   const same = found.filter((repo) => sameName(repo.name, name));
   const [first, second] = same;
   const clearLeader = first && first.stargazers_count >= 500 && first.stargazers_count >= 10 * (second?.stargazers_count ?? 0);

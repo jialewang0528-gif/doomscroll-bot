@@ -43,7 +43,7 @@ test.each([
   await expect(lookUpRepo(ref, "", { fetchFn: async () => response(), now })).rejects.toMatchObject({ message, retry });
 });
 
-test("a repo almost nobody uses says so", async () => {
+test("a repo that few people use says so", async () => {
   const { repos } = await lookUpRepo(ref, "github.com/acme/tool", { fetchFn: async (input) => (String(input).includes("/search/") ? Response.json({ items: [] }) : github({ ...REPO, stargazers_count: 3 })(input)), now });
-  expect(repos[0]!.signals[0]).toContain("check the spelling");
+  expect(repos[0]!.signals[0]).toBe("Little used: 3 stars");
 });

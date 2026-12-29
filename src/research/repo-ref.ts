@@ -46,22 +46,46 @@ export function isWrittenIn(ref: RepoRef, text: string): boolean {
 const plain = (name: string) => name.toLowerCase().replace(/[-_. ]/g, "");
 export const sameName = (a: string, b: string) => plain(a) === plain(b);
 
-function editDistance(a: string, b: string): number {
-  let row = Array.from({ length: b.length + 1 }, (_, i) => i);
+/** Letters added, dropped, changed or swapped to get from one name to the other. */
+function typosBetween(a: string, b: string): number {
+  const rows = [Array.from({ length: b.length + 1 }, (_, i) => i)];
   for (let i = 1; i <= a.length; i++) {
-    const next = [i];
+    const row = [i];
     for (let j = 1; j <= b.length; j++) {
-      next.push(Math.min(row[j]! + 1, next[j - 1]! + 1, row[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1)));
+      const changed = rows[i - 1]![j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1);
+      const swapped = i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1] ? rows[i - 2]![j - 2]! + 1 : Infinity;
+      row.push(Math.min(rows[i - 1]![j]! + 1, row[j - 1]! + 1, changed, swapped));
     }
-    row = next;
+    rows.push(row);
   }
-  return row[b.length]!;
+  return rows[a.length]![b.length]!;
 }
 
-/** Two different owner/names that a person, or a video reader, could mistake for each other. */
-export function looksAlike(a: string, b: string): boolean {
+/** Characters that look the same on a screen become the same. */
+const shape = (name: string) => plain(name).replace(/0/g, "o").replace(/[1i|]/g, "l").replace(/5/g, "s").replace(/rn/g, "m").replace(/vv/g, "w");
+
+/** Close enough to be mistaken for each other. Short names are always close to something, so they never count. */
+function alike(a: string, b: string): boolean {
+  const shorter = Math.min(a.length, b.length);
+  return shape(a) === shape(b) || (shorter >= 5 && typosBetween(shape(a), shape(b)) <= (shorter >= 10 ? 2 : 1));
+}
+
+export const nearName = (a: string, b: string) => !sameName(a, b) && alike(plain(a), plain(b));
+
+/** Also "anthropic-ai" for "anthropics": the same name with a common ending. */
+export function nearOwner(a: string, b: string): boolean {
   if (a.toLowerCase() === b.toLowerCase()) return false;
-  const shape = (name: string) => plain(name).replace(/0/g, "o").replace(/[1i|]/g, "l").replace(/5/g, "s").replace(/rn/g, "m").replace(/vv/g, "w");
-  const typos = Math.min(a.length, b.length) >= 12 ? 2 : 1;
-  return editDistance(shape(a), shape(b)) <= typos;
+  const stem = (owner: string) => owner.toLowerCase().replace(/[-_]?(?:ai|hq|labs?|inc|io|dev|team|official|org|app|js|s)$/, "");
+  return alike(plain(a), plain(b)) || alike(stem(a), stem(b));
+}
+
+/**
+ * What to search for to find the name that this one may be a misspelling of. GitHub matches the start of words, so
+ * the first half finds typos in the second half, and swapping each early pair of letters undoes a swap there.
+ */
+export function nearNameTerms(name: string): string[] {
+  const letters = name.toLowerCase();
+  const start = letters.slice(0, Math.max(4, Math.ceil(letters.length / 2)));
+  const swaps = Array.from({ length: Math.min(5, start.length - 1) }, (_, i) => start.slice(0, i) + start[i + 1]! + start[i]! + start.slice(i + 2));
+  return [...new Set([start, ...swaps])].slice(0, 6);
 }

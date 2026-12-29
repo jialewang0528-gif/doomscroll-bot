@@ -58,7 +58,7 @@ describe("how sure a repo match is", () => {
     const found = await lookUpRepo({ owner: "langchaln-ai", name: "langchain" }, "github.com/langchaln-ai/langchain", { fetchFn, now });
     expect(found.match).toBe("uncertain");
     expect(found.repos.map((item) => item.fullName)).toEqual(["langchaln-ai/langchain", "langchain-ai/langchain"]);
-    expect(found.repos[0]!.signals[0]).toContain("misspelling");
+    expect(found.repos[0]!.signals[0]).toContain("langchain-ai/langchain");
   });
 
   test("a repo that does not exist is never replaced by a sure match", async () => {

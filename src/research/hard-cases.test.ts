@@ -57,9 +57,9 @@ const CASES: Case[] = [
   ["lookalike host", { onScreenText: "https://github.com.evil.io/facebook/react", mentions: [named("facebook/react", "https://github.com.evil.io/facebook/react")] }, ["uncertain: "]],
   ["only a name, and it is famous", { speech: "React", mentions: [named("React")] }, ["likely: facebook/react"]],
   ["same name, several owners", { mentions: [named("notes")] }, ["uncertain: a/notes"]],
-  ["same name, less known owner written out", { onScreenText: "github.com/someone/react" }, ["confirmed: someone/react"]],
+  ["same name, less known owner written out", { onScreenText: "github.com/someone/react" }, ["likely: someone/react"]],
   ["fork more popular than the original, by name", { mentions: [named("editor")] }, ["likely: bigfork/editor"]],
-  ["original written out although its fork is bigger", { onScreenText: "github.com/original/editor" }, ["confirmed: original/editor"]],
+  ["original written out although its fork is bigger", { onScreenText: "github.com/original/editor" }, ["likely: original/editor"]],
   ["renamed", { onScreenText: "github.com/old-name/app" }, ["likely: new-name/app"]],
   ["archived", { onScreenText: "github.com/oldcorp/lib" }, ["confirmed: oldcorp/lib"]],
   ["deleted, and nothing similar", { onScreenText: "github.com/ghost/gone" }, ["not_found: "]],
@@ -93,5 +93,5 @@ test.each(CASES)("%s", async (_why, { caption, ...reel }, expected) => {
 test("a less known repo is told apart from the famous one with its name", async () => {
   const analysis: Analysis = { title: "t", summary: "s", speech: "", onScreenText: "github.com/someone/react", steps: [], mentions: [] };
   const [found] = await findAll(analysis, null, true, { fetchFn });
-  expect(found!.repos[0]!.signals[0]).toContain("facebook/react");
+  expect(found!.repos[0]!.signals).toContain("A far more popular repo has the same name: facebook/react");
 });

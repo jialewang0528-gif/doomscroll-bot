@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { isWrittenIn, looksAlike, parseRepo, repoUrlsIn } from "./repo-ref.ts";
+import { isWrittenIn, nearName, nearOwner, parseRepo, repoUrlsIn } from "./repo-ref.ts";
 
 const ref = { owner: "vercel", name: "next.js" };
 
@@ -39,10 +39,12 @@ test.each([
   ["GitHub v\u0435rcel/next.js", false],
 ])("%j shows vercel/next.js: %s", (text, expected) => expect(isWrittenIn(ref, text)).toBe(expected));
 
-test("lookalike names", () => {
-  expect(looksAlike("langchaln-ai/langchain", "langchain-ai/langchain")).toBe(true);
-  expect(looksAlike("facebock/react", "facebook/react")).toBe(true);
-  expect(looksAlike("rnicrosoft/vscode", "microsoft/vscode")).toBe(true);
-  expect(looksAlike("someone/react", "facebook/react")).toBe(false);
-  expect(looksAlike("Facebook/React", "facebook/react")).toBe(false);
-});
+test.each([
+  ["langchian", "langchain", true], ["claude-codes", "claude-code", true], ["vscode", "v5code", true], ["reactt", "react", true], ["rnermaid", "mermaid", true],
+  ["react", "React", false], ["claude-code", "claudecode", false], ["vite", "vote", false], ["zod", "mod", false], ["claude-timer", "claude-code", false],
+])("%s and %s are easily confused names: %s", (a, b, expected) => expect(nearName(a, b)).toBe(expected));
+
+test.each([
+  ["anthropic-ai", "anthropics", true], ["langchaln-ai", "langchain-ai", true], ["rnicrosoft", "microsoft", true], ["0penai", "openai", true], ["facebok", "facebook", true],
+  ["facebook", "Facebook", false], ["someone", "facebook", false], ["bob", "rob", false],
+])("%s and %s are easily confused owners: %s", (a, b, expected) => expect(nearOwner(a, b)).toBe(expected));
