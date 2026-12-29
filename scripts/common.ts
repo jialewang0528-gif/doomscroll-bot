@@ -76,7 +76,7 @@ export async function subscribeToMessages(token: string): Promise<void> {
 
 export async function isSubscribed(token: string): Promise<boolean> {
   const answer = await askMeta(`${process.env.IG_ACCOUNT_ID}/subscribed_apps`, token);
-  return answer.ok && listOf(answer.body).some(({ id, subscribed_fields }) => id === process.env.META_APP_ID && fieldsOf(subscribed_fields).includes("messages"));
+  return answer.ok && listOf(answer.body).some(({ app_id, subscribed_fields }) => app_id === process.env.META_APP_ID && fieldsOf(subscribed_fields).includes("messages"));
 }
 
 /** Where Meta sends this app's Instagram messages, if that is set up. */

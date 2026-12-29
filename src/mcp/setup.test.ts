@@ -56,7 +56,7 @@ function goodMeta() {
     debug: { app_id: APP, is_valid: true, expires_at: 0, scopes: ["instagram_basic", "instagram_manage_messages"] } as Record<string, unknown>,
     accounts: [{ id: ACCOUNT, username: "my_bot" }] as unknown[],
     hooks: [{ object: "instagram", callback_url: HOOK, active: true, fields: [{ name: "messages", version: "v27.0" }] }] as unknown[],
-    subscribed: [{ id: APP, subscribed_fields: ["messages"] }] as unknown[],
+    subscribed: [{ app_id: APP, subscribed_fields: ["messages"] }] as unknown[],
     fail: {} as Record<string, { status: number; body: unknown }>,
     server: ourServer,
     gemini: 200,
@@ -272,7 +272,7 @@ test.each<[string, string, () => unknown, string]>([
   ["Webhook address", "a deployed app with another app secret", () => { meta.server = serverWith("META_APP_SECRET", "another-app-secret-value"); }, "META_APP_SECRET"],
   ["Webhook address", "a deployed app with another verify token", () => { meta.server = serverWith("META_VERIFY_TOKEN", "another-verify-token-value"); }, "META_VERIFY_TOKEN"],
   ["Webhook subscription", "not subscribed", () => { meta.subscribed = []; }, "scripts/subscribe.ts"],
-  ["Webhook subscription", "subscribed to something else", () => { meta.subscribed = [{ id: APP, subscribed_fields: ["comments"] }]; }, "scripts/subscribe.ts"],
+  ["Webhook subscription", "subscribed to something else", () => { meta.subscribed = [{ app_id: APP, subscribed_fields: ["comments"] }]; }, "scripts/subscribe.ts"],
   ["Claude connector", "a deployed app with another key", () => { meta.server = serverWith("MCP_KEY_SHA256", "0".repeat(64)); }, "MCP_KEY_SHA256"],
   ["Your account", "nobody paired", () => db().query("DELETE FROM owner"), "PAIRING_CODE"],
 ])("check-setup, %s: %s is named with the next step", async (name, _what, breakIt, hint) => {
