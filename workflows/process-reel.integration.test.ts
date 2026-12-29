@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { getHookByToken } from "workflow/api";
 import { db } from "../src/db.ts";
 import { restartStuck, startWaiting } from "../src/ingest/daily.ts";
+import { videoPath } from "../src/media/store.ts";
 import { startProcessing } from "../src/start.ts";
 import { addItem, countEffects, createWorld, decidesReply, down, finish, geminiAnswer, isGemini, OWNER_ID, READING, readItem, resetDatabase, run, startOver, VIDEO_URL, type World } from "./world.fixture.ts";
 
@@ -30,8 +32,10 @@ describe("a normal reel", () => {
     const id = await addItem();
     await Promise.all(Array.from({ length: 8 }, () => startProcessing(id, 1)));
     await finish(id);
+    const { runId } = await getHookByToken(`reel:${id}:1`);
     await startProcessing(id, 1);
-    await finish(id);
+    // The finished run still holds the token, so no second one was even created.
+    expect((await getHookByToken(`reel:${id}:1`)).runId).toBe(runId);
     expect(world.requests.filter((url) => url.href === VIDEO_URL)).toHaveLength(1);
     expect(world.messages).toHaveLength(1);
   });
@@ -46,17 +50,22 @@ describe("a normal reel", () => {
 });
 
 describe("work already paid for", () => {
-  test.each([["a video", undefined, 3], ["a caption", null, 3]] as const)("a crash right after %s was read does not read it again", async (_name, sourceUrl, asks) => {
-    const id = await addItem(sourceUrl === null ? { sourceUrl } : {});
+  test.each([
+    ["a video was read", "analysis", {}],
+    ["a caption was read", "analysis", { sourceUrl: null }],
+    ["everything was looked up", "research", {}],
+  ])("a crash right after %s does not do it again", async (_name, column, fields) => {
+    const id = await addItem(fields);
     let crashed = false;
     world.onEffect = async ({ when, body }) => {
-      if (crashed || when !== "after" || !body.includes("SET analysis = $3")) return;
+      if (crashed || when !== "after" || !body.includes(`SET ${column} = $3`)) return;
       crashed = true;
       throw new Error("crash");
     };
     await run(id);
     expect(crashed).toBe(true);
-    expect(world.asks).toHaveLength(asks);
+    // One reading, one web search, one explanation.
+    expect(world.asks).toHaveLength(3);
   });
 });
 
@@ -109,13 +118,13 @@ describe("an unsend or a newer attempt midway", () => {
     const snapshots = new Map<string, unknown>();
     await atEveryPoint(
       async (id) => {
-        await db().query("UPDATE items SET attempt = 2, status = 'processing', blob_path = $2, analysis = NULL, research = NULL, search_text = '' WHERE id = $1", [id, `reels/${id}/2`]);
-        world.blobs.set(`reels/${id}/2`, Buffer.from("new"));
+        await db().query("UPDATE items SET attempt = 2, status = 'processing', blob_path = $2, analysis = NULL, research = NULL, search_text = '' WHERE id = $1", [id, videoPath(id, 2)]);
+        world.blobs.set(videoPath(id, 2), Buffer.from("new"));
         snapshots.set(id, await readItem(id));
       },
       async (id, where) => {
         expect(await readItem(id), where).toEqual(snapshots.get(id));
-        expect([...world.blobs.keys()], where).toEqual([`reels/${id}/2`]);
+        expect([...world.blobs.keys()], where).toEqual([videoPath(id, 2)]);
       },
     );
   });
