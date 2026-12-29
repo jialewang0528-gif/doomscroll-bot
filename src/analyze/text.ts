@@ -23,8 +23,11 @@ const KNOWN_SITES = new Set([
   "claude.ai", "character.ai", "perplexity.ai", "copy.ai", "fast.ai", "cal.com", "monday.com", "make.com", "booking.com", "notion.so", "val.town", "bolt.new", "v0.dev", "lovable.dev", "n8n.io",
 ]);
 
-/** Names with a dot that are safe to show: those sites, and files such as CLAUDE.md. */
-export const isKnownName = (word: string) => KNOWN_SITES.has(word.toLowerCase()) || /^[A-Z][A-Z_-]*\.md$/.test(word);
+/** By exact name, because .md is also an internet ending, and anyone can own a site called FREE-PRIZE.md. */
+const KNOWN_FILES = new Set(["CLAUDE", "README", "AGENTS", "SKILL", "GEMINI", "MEMORY", "CONTRIBUTING", "CHANGELOG"].map((name) => `${name}.md`));
+
+/** Names with a dot that are safe to show. */
+export const isKnownName = (word: string) => KNOWN_SITES.has(word.toLowerCase()) || KNOWN_FILES.has(word);
 
 /** Letters of scripts that are written without spaces, so a name can stand right next to them. */
 const UNSPACED = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\u3001\u3008-\u301b`;
