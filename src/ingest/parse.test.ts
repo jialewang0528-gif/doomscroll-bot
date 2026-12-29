@@ -130,6 +130,12 @@ test("characters Postgres refuses are removed, and odd times fall back to now", 
   expect(Math.abs((event as { sentAt: Date }).sentAt.getTime() - Date.now())).toBeLessThan(5000);
 });
 
+test("a message id too long for a database index is dropped, whether it is long in letters or in bytes", () => {
+  for (const [mid, count] of [["a".repeat(1000), 1], ["a".repeat(1001), 0], ["🎬".repeat(400), 0]] as const) {
+    expect(parse(delivery(dm(mid, { text: "hi" })))).toHaveLength(count);
+  }
+});
+
 test("never throws on arbitrary JSON", async () => {
   await fc.assert(fc.property(fc.jsonValue(), (body) => Array.isArray(parse(body))), { numRuns: 1000 });
 });

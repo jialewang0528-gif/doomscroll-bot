@@ -170,7 +170,7 @@ const steps: fc.Arbitrary<Step>[] = [
 const runSteps: fc.Arbitrary<Step>[] = [
   fc.constantFrom(...REELS).map((key) => step(`run of ${key} begins`, async (model) => {
     const item = model.items.get(key)!;
-    await db().query("UPDATE items SET status = 'processing' WHERE content_key = $1 AND attempt = $2", [key, item.attempt]);
+    await db().query("UPDATE items SET status = 'processing', updated_at = now() WHERE content_key = $1 AND attempt = $2", [key, item.attempt]);
     item.status = "processing";
   }, (model) => canRun(model, key, ["received"]))),
   fc.record({ key: fc.constantFrom(...REELS), end: fc.constantFrom("ready", "partial", "failed") }).map(({ key, end }) => (

@@ -18,10 +18,10 @@ export async function restartStuck(): Promise<Reply[]> {
   const stuck = `(status = 'processing' AND updated_at < now() - interval '6 hours' OR status = 'received' AND EXISTS (
     SELECT 1 FROM settings WHERE key = 'run:' || items.id || ':' || attempt AND settings.updated_at < now() - interval '6 hours'))`;
   const failed = await db().query<{ id: string; attempt: number; caption: string | null }>(
-    `UPDATE items SET status = 'failed', error_code = 'internal', updated_at = now()
+    `UPDATE items SET status = 'failed', error_code = 'internal'
      WHERE ${stuck} AND attempt >= $1 RETURNING id, attempt, caption`, [MAX_ATTEMPTS]);
   await db().query(
-    `UPDATE items SET status = 'received', attempt = attempt + 1, updated_at = now() WHERE ${stuck} AND attempt < $1`, [MAX_ATTEMPTS]);
+    `UPDATE items SET status = 'received', attempt = attempt + 1 WHERE ${stuck} AND attempt < $1`, [MAX_ATTEMPTS]);
   // Only now, because the check above needs the records of runs that never began.
   await db().query("DELETE FROM settings WHERE starts_with(key, 'run:') AND expires_at < now()");
   const to = await ownerId();

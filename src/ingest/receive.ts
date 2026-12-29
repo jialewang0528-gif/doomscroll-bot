@@ -133,10 +133,10 @@ async function insertAndFind(client: pg.PoolClient, items: IncomingItem[]): Prom
   await client.query(
     `INSERT INTO items (mid, attachment_index, content_key, kind, source_url, caption, sent_at)
      SELECT * FROM ${NEW_ITEMS} ON CONFLICT DO NOTHING`, columnsOf(items));
-  // Locked, so a run cannot finish between this look and the retry below.
+  // A finished row is only ever changed under the inbox lock, so what is read here still holds in the retry below.
   const { rows } = await client.query<StoredItem>(
     `SELECT id, mid, attachment_index, content_key, sent_at, status, attempt, partial, caption, analysis->>'title' AS title
-     FROM items WHERE content_key = ANY($1) OR mid = ANY($2) FOR UPDATE`,
+     FROM items WHERE content_key = ANY($1) OR mid = ANY($2)`,
     [items.map((item) => item.contentKey), items.map((item) => item.mid)]);
   return (item) => {
     const stored = rows.find((row) => row.content_key === item.contentKey)
@@ -149,7 +149,7 @@ async function insertAndFind(client: pg.PoolClient, items: IncomingItem[]): Prom
 /** The new message takes the item over: its media address is fresh, and unsending the old one must not delete it. */
 async function retry(client: pg.PoolClient, items: IncomingItem[]): Promise<void> {
   await client.query(
-    `UPDATE items SET status = 'received', attempt = attempt + 1, error_code = NULL, updated_at = now(), mid = new.mid,
+    `UPDATE items SET status = 'received', attempt = attempt + 1, error_code = NULL, mid = new.mid,
        attachment_index = new.attachment_index, kind = new.kind, source_url = coalesce(new.source_url, items.source_url),
        caption = coalesce(new.caption, items.caption), sent_at = new.sent_at
      FROM ${NEW_ITEMS} AS new (mid, attachment_index, content_key, kind, source_url, caption, sent_at)

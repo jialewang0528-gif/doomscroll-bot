@@ -40,6 +40,11 @@ describe("pairing", () => {
     expect(replies.map((reply) => reply.to)).toEqual([winner]);
   });
 
+  test("two people in one delivery: the first to send the code wins", async () => {
+    await deliver(fakeRunner().start, dm("a", { text: CODE }, { from: "101" }), dm("b", { text: CODE }, { from: "102" }));
+    expect(await owners()).toEqual(["101"]);
+  });
+
   test("after pairing the code is dead for everyone else", async () => {
     await reset();
     const before = await everyRow();
@@ -201,6 +206,23 @@ describe("the same reel again", () => {
     await deliver(start, shared("m1"));
     expect(runs).toHaveLength(2);
     expect(await items()).toMatchObject([{ status: "failed", attempt: 2 }]);
+  });
+
+  test("failed: a second copy without address or caption keeps what the first one had", async () => {
+    await deliver(fakeRunner().start, dm("m1", { attachments: [reel("1", "Caption")] }));
+    await finish("failed");
+    await deliver(fakeRunner().start, dm("m2", { attachments: [{ type: "ig_reel", payload: { reel_video_id: "1" } }] }, { at: T0 + 1 }));
+    expect(await items()).toMatchObject([{ mid: "m2", caption: "Caption", source_url: expect.stringContaining("asset_id=1") }]);
+  });
+
+  test("failed twice: a late redelivery of a copy in between starts nothing", async () => {
+    const { runs, start } = fakeRunner();
+    await deliver(start, shared("m1"));
+    await finish("failed");
+    await deliver(start, shared("m3", "1", T0 + 3000));
+    await finish("failed");
+    await deliver(start, shared("m2", "1", T0 + 2000));
+    expect(runs).toHaveLength(2);
   });
 
   test("read from its caption only: a fresh media address gets a full read, a page link does not", async () => {

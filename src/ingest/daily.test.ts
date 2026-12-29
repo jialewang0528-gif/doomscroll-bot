@@ -87,6 +87,20 @@ describe("waiting items", () => {
     expect(runs.toSorted()).toEqual(oldest.toSorted());
   });
 
+  test("one start that hangs is given up on, so those after it still start the same day", async () => {
+    await reset({ cap: 60 });
+    for (let n = 1; n <= 60; n++) await deliver(async () => { throw new Error("crash"); }, share(n)).catch(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { runs, start } = fakeRunner();
+    let calls = 0;
+    const job = startWaiting((id, attempt) => (++calls === 1 ? new Promise(() => {}) : start(id, attempt))).catch(String);
+    while (runs.length < 49) await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await job).toContain("start_waiting_incomplete");
+    vi.useRealTimers();
+    expect(runs).toHaveLength(59);
+  });
+
   test("a job killed halfway goes on the next day, starting only what is missing and charging nothing twice", async () => {
     await reset({ cap: 60 });
     for (let n = 1; n <= 70; n++) await deliver(async () => { throw new Error("crash"); }, share(n)).catch(() => {});

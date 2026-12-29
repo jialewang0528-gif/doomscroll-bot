@@ -42,7 +42,7 @@ function readMessaging(messaging: Fields, accountId: string): IncomingEvent | nu
   const mid = asText(message.mid);
   if (!senderId || senderId === accountId || recipientId !== accountId) return null;
   // Postgres cannot index a very long key, and a permanent error would make Meta retry it forever.
-  if (!mid || mid.length > 1000) return null;
+  if (!mid || Buffer.byteLength(mid) > 1000) return null;
   if (message.is_echo || message.is_self || messaging.is_self) return null;
   if (message.is_deleted) return { type: "deleted", senderId, mid };
 
