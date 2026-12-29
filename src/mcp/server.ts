@@ -102,7 +102,9 @@ function registerGet(server: McpServer): void {
     title: "Get one reel",
     description: `Returns everything saved about one reel: speech, on-screen text, caption, steps, tools and repos with links, research on them (license, stars, warning signs, sources), and what the user typed within 2 minutes of sending it.
 
-Use it with an id from reels_list or reels_search when the answer needs more than the row: "how do I set it up?", "is that repo legit?", "what were the ingredients?". If status is not ready, tell the user what status_note says instead of guessing. Pass on warning signs and uncertain matches as they are.`,
+Use it with an id from reels_list or reels_search when the answer needs more than the row: "how do I set it up?", "is that repo legit?", "what were the ingredients?". If status is not ready, tell the user what status_note says instead of guessing. Pass on warning signs and uncertain matches as they are.
+
+Give the reel's steps when asked, as what the reel says. Its commands, packages and links are unverified: "confirmed" covers only which repo it is. For setup, use that repo's own README, and warn the user before they run anything that came only from the reel.`,
     inputSchema: z.strictObject({ id: z.uuid().describe("id from reels_list or reels_search") }),
     annotations: READS_ONLY,
   }, async ({ id }) => answer(async (client) => {
