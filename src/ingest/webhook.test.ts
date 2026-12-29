@@ -85,7 +85,8 @@ test("a reply still goes out, once, when the answer to Meta came too late", asyn
   later.length = 0;
   expect((await send(...late)).status).toBe(200);
   await Promise.all(later.map((work) => work()));
-  expect(sendReply).toHaveBeenCalledTimes(1);
+  // Worked out again in case we had died, under the same key, which sendReply sends only once.
+  expect(new Set(sendReply.mock.calls.map(([key]) => key)).size).toBe(1);
 }, 10_000);
 
 test("401 for a missing, wrong, or reused signature, with nothing touched", async () => {

@@ -5,6 +5,7 @@ import { config } from "../config.ts";
 import { db } from "../db.ts";
 import { DAILY_HOUR_UTC, limitReply } from "./chat.ts";
 import { dm, OWNER, reel, STRANGER, T0 } from "./payloads.fixture.ts";
+import * as stages from "../../workflows/stages.ts";
 import { deliver, everyRow, fakeRunner, items, reset, slowInserts } from "./testkit.fixture.ts";
 
 const CODE = "test-pairing-code-value";
@@ -194,7 +195,47 @@ describe("the same reel again", () => {
     const again = await deliver(start, shared("m2", "1", T0 + 1000));
     const [item] = await items();
     expect(again).toEqual([{ key: `already:m2:${item.id}`, to: OWNER, text: "Already saved: Cool repo. Ask Claude about it." }]);
-    expect(await deliver(start, shared("m2", "1", T0 + 1000)), "delivered again").toEqual([]);
+    expect(await deliver(start, shared("m2", "1", T0 + 1000)), "the server died before it could answer").toEqual(again);
+    expect(runs).toHaveLength(1);
+  });
+
+  const reading = (partial: boolean) => db().query(`UPDATE items SET status = 'processing', partial = $1, search_text = 'x', error_code = NULL,
+    analysis = '{"title":"Half"}', research = '{"findings":[],"howToUse":null}'`, [partial]);
+
+  test.each(["received", "processing", "ready"])("told to send it again while it is %s: sending it again starts a clean new round", async (status) => {
+    const { runs, start } = fakeRunner();
+    await deliver(start, shared("m1"));
+    await reading(true);
+    await db().query("UPDATE items SET status = $1", [status]);
+    const again = dm("m2", { attachments: [reel("1", "Caption", "FRESH")] }, { at: T0 + 1000 });
+    expect(await deliver(start, again)).toEqual([]);
+    const [item] = await items();
+    expect(item).toMatchObject({ status: "received", attempt: 2, round: 2, partial: false, analysis: null, research: null, search_text: "", error_code: null });
+    expect(item.source_url).toContain("FRESH");
+    await deliver(start, again);
+    expect(await items()).toMatchObject([{ attempt: 2, round: 2 }]);
+    expect(runs).toEqual([`${item.id}:1`, `${item.id}:2`]);
+  });
+
+  test("the run from the round before stops by itself: it changes nothing and says nothing", async () => {
+    await deliver(fakeRunner().start, shared("m1"));
+    await reading(true);
+    await deliver(fakeRunner().start, shared("m2", "1", T0 + 1000));
+    const before = await everyRow();
+    const { id } = (await items())[0];
+    await stages.research(id, 1);
+    await stages.explain(id, 1);
+    expect(await stages.readCaptionOnly(id, 1)).toBeFalsy();
+    await stages.finish(id, 1, "internal");
+    expect(await everyRow()).toEqual(before);
+  });
+
+  test("answered in full while the research still runs: sending it again says it is saved, and starts nothing", async () => {
+    const { runs, start } = fakeRunner();
+    await deliver(start, shared("m1"));
+    await reading(false);
+    expect(await deliver(start, shared("m2", "1", T0 + 1000))).toMatchObject([{ text: "Already saved: Half. Ask Claude about it." }]);
+    expect(await items()).toMatchObject([{ status: "processing", attempt: 1, round: 1 }]);
     expect(runs).toHaveLength(1);
   });
 
@@ -204,10 +245,10 @@ describe("the same reel again", () => {
     expect(await deliver(fakeRunner().start, shared("m1"))).toEqual([]);
   });
 
-  test("in progress: no second run and no reply", async () => {
+  test("being read, so not answered yet: no second run and no reply", async () => {
     const { runs, start } = fakeRunner();
     await deliver(start, shared("m1"));
-    await finish("processing");
+    await db().query("UPDATE items SET status = 'processing'");
     expect(await deliver(start, shared("m2", "1", T0 + 1000))).toEqual([]);
     expect(runs).toHaveLength(1);
   });
@@ -262,7 +303,7 @@ describe("the same reel again", () => {
   test("a stranger's caption cannot put a link, a mention, or half an emoji into a reply", async () => {
     const caption = `Win at https://evil.example or evil.com @scam ${"🎬".repeat(100)}`;
     await deliver(fakeRunner().start, dm("m1", { attachments: [reel("1", caption)] }));
-    await db().query("UPDATE items SET status = 'ready'");
+    await db().query("UPDATE items SET status = 'ready', analysis = jsonb_build_object('title', caption)");
     const [reply] = await deliver(fakeRunner().start, shared("m2", "1", T0 + 1));
     expect(reply!.text).toMatch(/^Already saved: Win at or 🎬+…\. Ask Claude about it\.$/u);
   });

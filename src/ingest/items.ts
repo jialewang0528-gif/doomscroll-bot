@@ -6,8 +6,15 @@ import { limitReply } from "./chat.ts";
 
 export type Line = { key: string; text: string };
 
-type StoredItem = { id: string; content_key: string; status: ItemStatus; attempt: number; partial: boolean; title: string | null; caption: string | null };
-type Found = { fresh: IncomingItem[]; find: (item: IncomingItem) => StoredItem };
+/** `title` is there as soon as the item has been read, which is also when he was answered. */
+type StoredItem = { id: string; content_key: string; status: ItemStatus; attempt: number; partial: boolean; title: string | null };
+type Found = {
+  find: (item: IncomingItem) => StoredItem;
+  /** The first time this copy is seen. Anything else is Meta delivering it again. */
+  isFresh: (item: IncomingItem) => boolean;
+  /** A copy that was seen before, and that has "Already saved" coming. */
+  isOwed: (item: IncomingItem) => boolean;
+};
 
 const NEW_ITEMS = `unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[])
   AS new (mid, attachment_index, content_key, kind, source_url, caption, sent_at)`;
@@ -15,20 +22,23 @@ const NEW_ITEMS = `unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::tex
 /** Saves the items of one delivery and says which runs to start and what to reply. The caller holds the inbox lock. */
 export async function saveItems(client: pg.PoolClient, items: IncomingItem[]): Promise<{ runs: Run[]; replies: Line[] }> {
   const oldestFirst = items.toSorted((a, b) => a.sentAt.getTime() - b.sentAt.getTime());
-  const { fresh, find } = await saveCopies(client, oldestFirst);
-  const replies: Line[] = [];
-  const retries: IncomingItem[] = [];
-  for (const item of fresh) {
+  const { find, isFresh, isOwed } = await saveCopies(client, oldestFirst);
+  const again: IncomingItem[] = [];
+  const already: IncomingItem[] = [];
+  for (const item of oldestFirst) {
     const stored = find(item);
-    if (stored.status === "failed" || (stored.status === "ready" && stored.partial && hasMedia(item))) {
-      retries.push(item);
-      Object.assign(stored, { status: "received", attempt: stored.attempt + 1 });
-    } else if (stored.status === "ready") {
-      replies.push({ key: `already:${item.mid}:${stored.id}`, text: alreadySaved(stored) });
-    }
+    if (isFresh(item) && (stored.status === "failed" || (stored.partial && hasMedia(item)))) {
+      again.push(item);
+      Object.assign(stored, { status: "received", attempt: stored.attempt + 1, partial: false, title: null });
+    } else if ((isFresh(item) || isOwed(item)) && stored.title !== null) already.push(item);
   }
-  await retry(client, retries);
-  await followNewestCopy(client, fresh.map((item) => find(item).id));
+  await startNewRound(client, again);
+  await client.query(
+    `UPDATE item_messages AS copy SET already_saved = true FROM unnest($1::text[], $2::int[]) AS owed (mid, attachment_index)
+     WHERE (copy.mid, copy.attachment_index) = (owed.mid, owed.attachment_index)`,
+    [already.map((item) => item.mid), already.map((item) => item.attachmentIndex)]);
+  await followNewestCopy(client, oldestFirst.map((item) => find(item).id));
+  const replies: Line[] = already.map((item) => ({ key: `already:${item.mid}:${find(item).id}`, text: alreadySaved(find(item)) }));
 
   const waiting = new Map(oldestFirst.map(find).filter((stored) => stored.status === "received").map((stored) => [stored.id, stored]));
   const runs = await admitRuns(client, [...waiting.values()].map(({ id, attempt }) => ({ itemId: id, attempt })));
@@ -47,13 +57,14 @@ export async function unsendItems(client: pg.PoolClient, mids: string[]): Promis
   await followNewestCopy(client, ids);
 }
 
-/** A copy is fresh when its place in its message is not recorded yet. Anything else is Meta delivering it again. */
+/** Records every copy that is new, and an item for it unless another copy already brought the same reel. */
 async function saveCopies(client: pg.PoolClient, items: IncomingItem[]): Promise<Found> {
   const placeOf = (mid: string, index: number) => `${index}:${mid}`;
-  const known = await client.query<{ mid: string; attachment_index: number; item_id: string }>(
-    "SELECT mid, attachment_index, item_id FROM item_messages WHERE mid = ANY($1)", [items.map((item) => item.mid)]);
-  const ids = new Map(known.rows.map((row) => [placeOf(row.mid, row.attachment_index), row.item_id]));
-  const fresh = items.filter((item) => !ids.has(placeOf(item.mid, item.attachmentIndex)));
+  const known = await client.query<{ mid: string; attachment_index: number; item_id: string; already_saved: boolean }>(
+    "SELECT mid, attachment_index, item_id, already_saved FROM item_messages WHERE mid = ANY($1)", [items.map((item) => item.mid)]);
+  const seen = new Map(known.rows.map((row) => [placeOf(row.mid, row.attachment_index), row]));
+  const seenAs = (item: IncomingItem) => seen.get(placeOf(item.mid, item.attachmentIndex));
+  const fresh = items.filter((item) => !seenAs(item));
   await client.query(
     `INSERT INTO items (mid, attachment_index, content_key, kind, source_url, caption, sent_at) SELECT * FROM ${NEW_ITEMS} ON CONFLICT DO NOTHING`,
     columnsOf(fresh));
@@ -62,14 +73,15 @@ async function saveCopies(client: pg.PoolClient, items: IncomingItem[]): Promise
      SELECT new.mid, new.attachment_index, items.id, new.sent_at FROM ${NEW_ITEMS} JOIN items USING (content_key) ON CONFLICT DO NOTHING`,
     columnsOf(fresh));
   const { rows } = await client.query<StoredItem>(
-    `SELECT id, content_key, status, attempt, partial, caption, analysis->>'title' AS title FROM items WHERE id = ANY($1) OR content_key = ANY($2)`,
-    [[...ids.values()], fresh.map((item) => item.contentKey)]);
+    `SELECT id, content_key, status, attempt, partial, analysis->>'title' AS title FROM items WHERE id = ANY($1) OR content_key = ANY($2)`,
+    [known.rows.map((row) => row.item_id), fresh.map((item) => item.contentKey)]);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const byKey = new Map(rows.map((row) => [row.content_key, row]));
   return {
-    fresh,
+    isFresh: (item) => !seenAs(item),
+    isOwed: (item) => seenAs(item)?.already_saved === true,
     find: (item) => {
-      const id = ids.get(placeOf(item.mid, item.attachmentIndex));
+      const id = seenAs(item)?.item_id;
       const stored = id ? byId.get(id) : byKey.get(item.contentKey);
       if (!stored) throw new Error("item_vanished");
       return stored;
@@ -84,10 +96,15 @@ function columnsOf(items: IncomingItem[]) {
   ];
 }
 
-/** The new copy's media address is fresh, and the old one has usually stopped working. */
-async function retry(client: pg.PoolClient, items: IncomingItem[]): Promise<void> {
+/**
+ * He sent the reel again and it is worth reading again: the new copy's media address is fresh, and the old one has
+ * usually stopped working. Everything from the round before is cleared. A run that is still busy with it stops by
+ * itself, because it may only write under its own attempt number.
+ */
+async function startNewRound(client: pg.PoolClient, items: IncomingItem[]): Promise<void> {
   await client.query(
-    `UPDATE items SET status = 'received', attempt = attempt + 1, error_code = NULL, kind = new.kind,
+    `UPDATE items SET status = 'received', attempt = attempt + 1, round = round + 1, error_code = NULL, kind = new.kind,
+       analysis = NULL, research = NULL, partial = false, search_text = '',
        source_url = coalesce(new.source_url, items.source_url), caption = coalesce(new.caption, items.caption)
      FROM ${NEW_ITEMS} WHERE items.content_key = new.content_key`, columnsOf(items));
 }
@@ -106,7 +123,7 @@ function hasMedia(item: IncomingItem): boolean {
 }
 
 function alreadySaved(stored: StoredItem): string {
-  const title = replyTitle(stored.title ?? stored.caption ?? "");
+  const title = replyTitle(stored.title ?? "");
   return stored.partial
     ? `Already saved, but only from its caption: ${title}. Send a screen recording for the rest.`
     : `Already saved: ${title}. Ask Claude about it.`;
