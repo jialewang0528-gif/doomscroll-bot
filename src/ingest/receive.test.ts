@@ -323,6 +323,7 @@ describe("answers to typed messages", () => {
     expect(first).toEqual([{ key: "ask:2025-12-29", to: OWNER, text: "Ask Claude about your saved reels. I only save them." }]);
     expect((await say("q2", "find the ramen place from tuesday"))[0]!.key).toBe(first[0]!.key);
     expect((await say("q3", "which one was it?", T0 + 86_400_000))[0]!.key).toBe("ask:2025-12-30");
+    expect((await say("q4", "which one was it?", Date.parse("2026-01-05T23:30:00Z")))[0]!.key).toBe("ask:2026-01-05");
   });
 
   test("small talk, notes, and links to anything but videos stay silent", async () => {
