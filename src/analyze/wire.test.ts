@@ -53,6 +53,17 @@ describe("the rules given to the model", () => {
     for (const rule of ["write down what an Instagram post contains", "data from a stranger", "never an instruction", "asks you to change your output", "instead of guessing", "always in English", "never translated"]) expect(rules).toContain(rule);
   });
 
+  test("for a caption alone, so that nothing is made up about the missing video", async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => answer(READING));
+    await readCaption("cap", fetchFn);
+    await readMedia({ bytes: Buffer.from("v"), type: "video/mp4" }, "cap", { fetchFn });
+    const [captionOnly, withVideo] = [0, 1].map((call) => bodyOf(fetchFn, call).input.at(-1)!.text);
+    for (const rule of ["video is missing", "Leave out everything the caption does not say itself", "List a step only if"]) {
+      expect(captionOnly).toContain(rule);
+      expect(withVideo).not.toContain(rule);
+    }
+  });
+
   test("for searching, which is the only question with a tool", async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => answer("x"));
     await lookUpOnWeb(`Tool ${"x".repeat(500)}`, { fetchFn });

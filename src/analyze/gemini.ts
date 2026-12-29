@@ -198,10 +198,14 @@ const SYSTEM = [
   "Report only what is there. If something is unclear, leave it out instead of guessing.",
 ].join(" ");
 
+/** Without this, a model that knows the topic fills in what the video probably said. */
+const ONLY_CAPTION = "Describe this post. Its video is missing, and this caption is all that is known. "
+  + "Leave out everything the caption does not say itself, also when you know the topic. List a step only if the caption tells the viewer to do it.";
+
 async function analyze(media: Content[], caption: string | null, signal?: AbortSignal, fetchFn?: typeof fetch): Promise<Analysis> {
   const answer = await askGemini({
     system: SYSTEM,
-    input: [...media, { type: "text", text: `Caption, as JSON data: ${JSON.stringify({ caption: caption?.slice(0, 10_000) ?? null })}\nDescribe this post.` }],
+    input: [...media, { type: "text", text: `Caption, as JSON data: ${JSON.stringify({ caption: caption?.slice(0, 10_000) ?? null })}\n${media.length > 0 ? "Describe this post." : ONLY_CAPTION}` }],
     schema: ANALYSIS_SCHEMA,
     ...(media.length > 0 && { headStartMs: MEDIA_HEAD_START_MS }),
     ...(signal && { signal }),
