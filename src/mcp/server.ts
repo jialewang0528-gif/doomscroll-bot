@@ -53,7 +53,7 @@ Rows show the title, one-line summary, repos, what the user typed with it, and s
       limit: Limit,
       cursor: Cursor,
     }),
-    annotations: { title: "List saved reels", ...READS_ONLY },
+    annotations: READS_ONLY,
   }, async ({ status, sent_after, sent_before, limit, cursor }) => {
     const after = cursor === undefined ? undefined : decodeListCursor(cursor);
     if (cursor !== undefined && !after) return BAD_CURSOR;
@@ -78,7 +78,7 @@ Send the few words most likely to be in the reel, not the question. Users dictat
       limit: Limit,
       cursor: Cursor,
     }),
-    annotations: { title: "Search saved reels", ...READS_ONLY },
+    annotations: READS_ONLY,
   }, async ({ query, limit, cursor }) => {
     const after = cursor === undefined ? undefined : decodeSearchCursor(cursor, query);
     if (cursor !== undefined && !after) return BAD_CURSOR;
@@ -104,7 +104,7 @@ function registerGet(server: McpServer): void {
 
 Use it with an id from reels_list or reels_search when the answer needs more than the row: "how do I set it up?", "is that repo legit?", "what were the ingredients?". If status is not ready, tell the user what status_note says instead of guessing. Pass on warning signs and uncertain matches as they are.`,
     inputSchema: z.strictObject({ id: z.uuid().describe("id from reels_list or reels_search") }),
-    annotations: { title: "Get one reel", ...READS_ONLY },
+    annotations: READS_ONLY,
   }, async ({ id }) => answer(async (client) => {
     const item = await getItem(client, id);
     if (!item) return problem("No reel has that id. It may have been unsent. Use reels_list or reels_search to find the right one.");

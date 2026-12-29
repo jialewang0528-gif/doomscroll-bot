@@ -3,6 +3,7 @@ import { connect as tcp, createServer, type AddressInfo, type Socket } from "nod
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { db } from "../db.ts";
 import { call, connect, seed, startServer } from "./harness.fixture.ts";
+import { read } from "./read.ts";
 
 // Neon stops the database when nobody uses it. This proxy stands in for that: it can drop, freeze, delay or refuse connections.
 type Mode = "up" | "slow" | "down";
@@ -81,6 +82,8 @@ test("still down after a retry: the message says what to do", async () => {
   expect([isError, text]).toEqual([true, "The saved reels are waking up after a quiet spell. Make the same call again in a few seconds."]);
   expect(ms).toBeLessThan(13_000);
   expect(log.mock.calls).toContainEqual(["mcp_read_failed", "unreachable"]);
+  // It waits between tries instead of hammering a database that is starting up.
+  expect(log.mock.calls.length).toBeLessThan(50);
 }, 40_000);
 
 test("the database restarting in the middle of a call: the call still answers", async () => {
@@ -94,4 +97,36 @@ test("the database restarting in the middle of a call: the call still answers", 
   const { isError, text } = await waiting;
   expect([isError, text.includes("Awake")]).toEqual([false, true]);
   expect(log.mock.calls).toEqual([["mcp_read_failed", "57P01"]]);
+});
+
+test("a connection that dies between two queries does not crash the server", async () => {
+  let tries = 0;
+  const result = await read(async (c) => {
+    if (++tries === 1) {
+      const { rows } = await c.query("SELECT pg_backend_pid() AS pid");
+      await db().query("SELECT pg_terminate_backend($1)", [rows[0].pid]);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return (await c.query("SELECT 1 AS one")).rows[0].one;
+  });
+  expect([result, tries]).toEqual([{ ok: true, value: 1 }, 2]);
+});
+
+test("a healthy connection is reused as it was: no leftover time limit, listener or read-only mode", async () => {
+  while (db().idleCount > 0) (await db().connect()).release(true);
+  const inside = async () => {
+    const result = await read(async (c) => ({ pid: (await c.query("SELECT pg_backend_pid() AS pid")).rows[0].pid, listeners: c.listenerCount("error"), limit: (await c.query("SHOW statement_timeout")).rows[0].statement_timeout }));
+    if (!result.ok) throw new Error(result.problem);
+    return result.value;
+  };
+  const first = await inside();
+  expect(first.limit).toBe("8s");
+  for (let k = 0; k < 5; k++) expect(await inside()).toEqual(first);
+  const { rows } = await db().query("SELECT pg_backend_pid() AS pid, current_setting('statement_timeout') AS time, current_setting('transaction_read_only') AS mode");
+  expect(rows).toEqual([{ pid: first.pid, time: "0", mode: "off" }]);
+});
+
+test("a bug in our own code is reported as one, at once", async () => {
+  expect(await read(async () => { throw new TypeError("x"); })).toEqual({ ok: false, problem: expect.stringContaining("needs fixing") });
+  expect(log.mock.calls).toEqual([["mcp_read_failed", "bug"]]);
 });

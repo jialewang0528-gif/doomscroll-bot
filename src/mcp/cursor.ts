@@ -23,7 +23,7 @@ function decode<T>(schema: z.ZodType<T>, cursor: string): T | undefined {
   try {
     return schema.safeParse(JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"))).data;
   } catch {
-    return undefined;
+    // Not one of ours.
   }
 }
 

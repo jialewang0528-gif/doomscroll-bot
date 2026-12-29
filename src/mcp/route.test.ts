@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { connect as tcp } from "node:net";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
+import * as route from "../../app/api/mcp/route.ts";
 import { config } from "../config.ts";
 import { db } from "../db.ts";
 import { allowedHosts, isAuthorized } from "./auth.ts";
@@ -144,6 +145,10 @@ describe("with the key", () => {
   test("a body just under the limit is read", async () => {
     const reply = await raw(server.url, { headers: { ...JSON_HEADERS, ...AUTH }, body: LIST_TOOLS + " ".repeat(256 * 1024 - LIST_TOOLS.length) });
     expect(reply.status).toBe(200);
+  });
+
+  test("a stuck request is stopped, but only after the longest retry could finish", () => {
+    expect(route.maxDuration).toBe(30);
   });
 
   test("concurrent requests each get their own server", async () => {

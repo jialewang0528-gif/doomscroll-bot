@@ -9,7 +9,6 @@ const handler = createMcpHandler(createServer, {
   maxRequestBodySize: 256 * 1024,
   // Nothing here ever changes mid-connection, and an open stream would hold the function until it times out.
   maxSubscriptions: 0,
-  onerror: () => console.error("mcp_request_rejected"),
 });
 
 async function respond(request: Request): Promise<Response> {
