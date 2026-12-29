@@ -13,17 +13,20 @@ export function db(): pg.Pool {
 
 export async function inTransaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   const client = await db().connect();
+  // Without a listener, a connection that dies mid-transaction crashes the whole process.
+  let broken = false;
+  const onError = () => { broken = true; };
+  client.on("error", onError);
   try {
     await client.query("BEGIN");
     const result = await work(client);
     await client.query("COMMIT");
-    client.release();
     return result;
   } catch (error) {
-    await client.query("ROLLBACK").then(
-      () => client.release(),
-      () => client.release(true),
-    );
+    await client.query("ROLLBACK").catch(onError);
     throw error;
+  } finally {
+    client.removeListener("error", onError);
+    client.release(broken);
   }
 }

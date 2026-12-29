@@ -20,3 +20,14 @@ test("the database refuses a second owner", async () => {
   await db().query("INSERT INTO owner (sender_id) VALUES ('1')");
   await expect(db().query("INSERT INTO owner (sender_id) VALUES ('2')")).rejects.toThrow(/duplicate key/);
 });
+
+test("a connection killed mid-transaction rejects, and the pool still works", async () => {
+  await expect(inTransaction(async (client) => {
+    await client.query("INSERT INTO deleted_mids (mid) VALUES ('killed')");
+    const { rows } = await client.query("SELECT pg_backend_pid() AS pid");
+    await db().query("SELECT pg_terminate_backend($1)", [rows[0].pid]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await client.query("SELECT 1");
+  })).rejects.toThrow();
+  expect((await db().query("SELECT 1 FROM deleted_mids")).rowCount).toBe(0);
+});
