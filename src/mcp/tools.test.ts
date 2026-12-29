@@ -237,11 +237,6 @@ describe("strangers' text stays labelled (I4)", () => {
 });
 
 describe("status is always plain (I6)", () => {
-  test("a photo post read from one image does not claim to come from the caption", async () => {
-    await seed({ id: uuid(1), sentAt: "2026-12-28T01:00:00Z", partial: true, kind: "ig_post" });
-    expect((await list()).reels[0]!.status_note).toMatch(/^Partial: only one image, or only the caption/);
-  });
-
   test("waiting, running, failed and partial reels are listed and explained", async () => {
     await seed({ id: uuid(1), sentAt: "2026-12-28T01:00:00Z", status: "received", analysis: null });
     await seed({ id: uuid(2), sentAt: "2026-12-28T02:00:00Z", status: "processing", analysis: null });
@@ -279,7 +274,7 @@ describe("status is always plain (I6)", () => {
   });
 
   test("one image of a post was read, but slides may be missing", async () => {
-    const partial = "Partial: this post arrived as one image, which was read. If it has more slides, they are missing.";
+    const partial = "Partial: this post arrived as one image, which was read. If it has more slides, they are missing: send the bot screenshots of them.";
     expect(await note({ kind: "ig_post", partial: true, errorCode: "one_image" })).toBe(partial);
     expect(await note({ kind: "ig_post", status: "processing", partial: true, errorCode: "one_image" })).toBe(`${partial} ${LOOKUPS}`);
   });

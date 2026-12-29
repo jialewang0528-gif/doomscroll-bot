@@ -27,7 +27,7 @@ const reasonFor = (code: string | null) => REASONS[code !== null && Object.hasOw
 /** What was read, whatever is still to come. */
 function readingNote({ partial, error_code: code }: ItemRow): string | null {
   if (!partial) return null;
-  if (code === "one_image") return "Partial: this post arrived as one image, which was read. If it has more slides, they are missing.";
+  if (code === "one_image") return "Partial: this post arrived as one image, which was read. If it has more slides, they are missing: send the bot screenshots of them.";
   const [why, next] = reasonFor(code);
   return `Partial: only the caption was read, because ${why}. What was said or shown is missing. ${next}`;
 }
