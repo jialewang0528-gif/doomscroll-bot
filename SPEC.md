@@ -12,6 +12,7 @@ If any step needs a copied link, another app, or his Mac to be awake, the build 
 - Each reel is fully read AND researched before he opens Claude.
 - Everything runs in the cloud.
 - The account replies with one short confirmation, or one clear failure line.
+- The Instagram account is `doomscrollrz`.
 - Official Meta API only. No Instagram password, private API, or scraping, ever.
 
 ## Flow
@@ -37,6 +38,12 @@ Reports disagree on whether `payload.url` for `ig_reel` is an mp4 on Meta's CDN 
 - Parse both. Branch on the host and the response's content type, never on an assumption.
 - If it is only a page link: do NOT scrape. Save the caption, research from it, and mark the item partial.
 - The first real payload is recorded, scrubbed, and becomes a test fixture. Depth promised to Michael is confirmed only then.
+
+## Which Meta API
+Instagram API with **Unified Login** (`graph.facebook.com`, `instagram_basic` + `instagram_manage_messages`).
+Meta no longer lets new apps use the older Instagram Login setup. Standard Access is enough because the app only serves an account
+Michael owns. Both `doomscrollrz` and his main account must be accepted Instagram Testers, the app must be published, and
+"Allow access to messages" must be on in the Instagram app. If any of these is missing, Meta sends nothing and shows no error.
 
 ## Owner pairing
 Meta gives each sender an app-scoped ID that is not known in advance. Michael DMs a one-time code (`PAIRING_CODE`).
@@ -69,7 +76,7 @@ better than a double one, and the item is still visible in Claude.
 Auth: a 256-bit random key in the `Authorization` header. The server holds only its SHA-256 and compares in constant time.
 
 ## Daily job
-Refresh the Instagram token (it dies for good after 60 days), restart stuck items, run items held by the cap, delete leftover videos.
+Check the Instagram token still works, and renew it if it has an expiry, restart stuck items, run items held by the cap, delete leftover videos.
 
 ## Honest limits
 - Meta can drop a delivery before it reaches us. If that happens there is no reply, which is his signal.
