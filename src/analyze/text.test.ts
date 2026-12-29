@@ -32,6 +32,8 @@ test.each([
   ["\u4f60\u597d\u3002\u518d\u89c1", "\u4f60\u597d\u3002\u518d\u89c1"],
   ["C\u00f3mo hacer tortilla espa\u00f1ola", "C\u00f3mo hacer tortilla espa\u00f1ola"],
   ["https://evil.com", "evil. com"],
+  ["Go to https:a:////2130706433/x now", "Go to 2130706433/x now"],
+  ["evil.\u5728\u7ebf prize", "evil. \u5728\u7ebf prize"],
   ["Stop using main.py for everything", "Stop using main. py for everything"],
   ["Open 203.0.113.5/i now", "Open 203. 0. 113. 5/i now"],
   ["a\u3164b \u2764\ufe0f c\u034f\u2800d", "ab \u2764 cd"],

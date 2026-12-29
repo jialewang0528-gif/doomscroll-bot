@@ -37,7 +37,7 @@ const WORD = new RegExp(`[^\\s${UNSPACED}]+`, "gu");
 function unlinked(word: string): string {
   if (!hasAddress(word)) return word;
   if (isKnownName(word.replace(/^[^\p{L}\p{N}]{1,5}|[^\p{L}\p{N}]{1,5}$/gu, ""))) return word;
-  return word.replace(/[\w+.-]{0,20}:\/\//g, "").replace(/(?<=\S)([.\u3002])(?=[\p{L}\p{N}\p{M}])/gu, "$1 ");
+  return word.replace(/(?:[\w+.-]{0,20}:){0,5}\/{2,}/g, "").replace(/(?<=\S)([.\u3002])(?=[\p{L}\p{N}\p{M}])/gu, "$1 ");
 }
 
 /** A title written by a stranger, made safe to send in a DM: one line, nothing clickable, no hidden characters. */
@@ -46,7 +46,7 @@ export function replyTitle(title: string): string {
     .replace(WORD, unlinked)
     .replace(/@(?=\S)/gu, "@ ")
     // Between two such scripts there are no words to judge, so any dot that could join a name is broken up.
-    .replace(new RegExp(`(?<=[${UNSPACED}])\\.(?=\\p{L})`, "gu"), ". ")
+    .replace(new RegExp(`(?<=[${UNSPACED}])\\.(?=\\p{L})|(?<=[\\p{L}\\p{N}])\\.(?=[${UNSPACED}])`, "gu"), ". ")
     .replace(/\s+/gu, " ").trim();
   const letters = [...text];
   if (letters.length === 0) return "your reel";

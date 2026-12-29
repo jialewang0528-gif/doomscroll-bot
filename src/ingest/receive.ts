@@ -36,7 +36,9 @@ export async function receive(events: IncomingEvent[], start: StartRun): Promise
   const saved = await saveOrSplit(mine, Date.now() + SPLIT_FOR_MS);
   const started = await startAll(saved.runs, start);
   if (codes.some((event) => event.senderId === owner)) {
-    saved.replies.push({ key: "paired", text: "Paired. Share a reel with me and I'll read it for Claude." });
+    // One per pairing, not one ever: after unpairing, the new owner has to hear it too.
+    const { rows } = await db().query<{ since: string }>("SELECT floor(extract(epoch FROM paired_at) * 1000)::text AS since FROM owner");
+    saved.replies.push({ key: `paired:${rows[0]?.since}`, text: "Paired. Share a reel with me and I'll read it for Claude." });
   }
   return { replies: saved.replies.map((reply) => ({ ...reply, to: owner })), complete: saved.complete && started };
 }

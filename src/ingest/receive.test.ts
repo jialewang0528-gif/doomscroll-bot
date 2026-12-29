@@ -21,9 +21,19 @@ describe("pairing", () => {
   beforeEach(() => reset({ owner: null }));
   const owners = async () => (await everyRow()).owner!.map((row) => row.sender_id);
 
+  test("pairing again after unpairing is confirmed again, and repeating the code is not a new pairing", async () => {
+    const { start } = fakeRunner();
+    const [first] = await deliver(start, dm("p1", { text: CODE }));
+    expect(await deliver(start, dm("p2", { text: CODE }))).toMatchObject([{ key: first!.key }]);
+    await db().query("DELETE FROM owner");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const [second] = await deliver(start, dm("p3", { text: CODE }));
+    expect(second!.key).not.toBe(first!.key);
+  });
+
   test("the exact code pairs its sender, once, and is stored nowhere", async () => {
     const { start } = fakeRunner();
-    expect(await deliver(start, dm("p", { text: CODE }))).toMatchObject([{ key: "paired", to: OWNER }]);
+    expect(await deliver(start, dm("p", { text: CODE }))).toMatchObject([{ key: expect.stringMatching(/^paired:\d+$/), to: OWNER }]);
     await deliver(start, dm("p2", { text: CODE }));
     expect(await owners()).toEqual([OWNER]);
     expect(JSON.stringify(await everyRow())).not.toContain(CODE);
@@ -31,7 +41,7 @@ describe("pairing", () => {
 
   test.each([CODE.toUpperCase(), `${CODE[0]!.toUpperCase()}${CODE.slice(1)}`, `code: ${CODE}`, `“${CODE}”.`, `here you go ${CODE} thanks`])(
     "a phone keyboard's version works too, and is not stored: %s", async (text) => {
-      expect(await deliver(fakeRunner().start, dm("p", { text }))).toMatchObject([{ key: "paired" }]);
+      expect(await deliver(fakeRunner().start, dm("p", { text }))).toMatchObject([{ key: expect.stringMatching(/^paired:\d+$/) }]);
       expect(await owners()).toEqual([OWNER]);
       expect((await everyRow()).messages).toEqual([]);
     });
