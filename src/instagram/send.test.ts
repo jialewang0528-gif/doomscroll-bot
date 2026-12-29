@@ -1,0 +1,74 @@
+import * as fc from "fast-check";
+import { beforeEach, expect, test, vi } from "vitest";
+import { db } from "../db.ts";
+import { sendReply, trimToBytes } from "./send.ts";
+import { saveToken } from "./token.ts";
+
+const TOKEN = "IGAA-very-secret-token";
+const network = vi.fn<typeof fetch>();
+const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+
+beforeEach(async () => {
+  vi.stubGlobal("fetch", network);
+  network.mockReset().mockImplementation(async () => Response.json({ message_id: "x" }));
+  errors.mockClear();
+  await db().query("TRUNCATE replies, settings");
+  await saveToken(TOKEN, new Date(Date.now() + 1e9));
+});
+const outcome = async (key: string) => (await db().query("SELECT outcome FROM replies WHERE reply_key = $1", [key])).rows[0]?.outcome;
+
+test("sends to the documented endpoint with the token only in the header", async () => {
+  await sendReply("k", "42", "Saved");
+  const [url, init] = network.mock.calls[0]!;
+  expect(url).toBe("https://graph.instagram.com/v27.0/17840000000000001/messages");
+  expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
+  expect(JSON.parse(String(init?.body))).toEqual({ recipient: { id: "42" }, message: { text: "Saved" } });
+  expect(await outcome("k")).toBe("sent");
+});
+
+test("twenty concurrent sends of one key reach Meta once", async () => {
+  await Promise.all(Array.from({ length: 20 }, () => sendReply("k", "42", "Saved")));
+  expect(network).toHaveBeenCalledTimes(1);
+});
+
+test("the claim is stored before Meta is called", async () => {
+  let claimed: number | null = 0;
+  network.mockImplementation(async () => {
+    claimed = (await db().query("SELECT 1 FROM replies WHERE reply_key = 'k' AND outcome IS NULL")).rowCount;
+    return Response.json({});
+  });
+  await sendReply("k", "42", "Saved");
+  expect(claimed).toBe(1);
+});
+
+test.each([
+  ["rejected", async () => new Response(TOKEN, { status: 400 })],
+  ["unknown", async () => new Response("", { status: 500 })],
+  ["unknown", () => Promise.reject(new TypeError(`failed with Bearer ${TOKEN}`))],
+] as [string, () => Promise<Response>][])("a %s send is recorded, never thrown, never repeated, never leaks", async (expected, failure) => {
+  network.mockImplementation(failure);
+  await sendReply("k", "42", "Private words");
+  await sendReply("k", "42", "Private words");
+  expect(network).toHaveBeenCalledTimes(1);
+  expect(await outcome("k")).toBe(expected);
+  for (const secret of [TOKEN, "Private words", "42"]) expect(JSON.stringify(errors.mock.calls)).not.toContain(secret);
+});
+
+test("with no usable token nothing is sent and the reply is marked rejected", async () => {
+  await db().query("UPDATE settings SET value = 'garbage'");
+  await sendReply("k", "42", "Saved");
+  expect(network).not.toHaveBeenCalled();
+  expect(await outcome("k")).toBe("rejected");
+});
+
+test("text is cut to 1000 bytes with every character whole", async () => {
+  await fc.assert(fc.property(fc.string({ unit: "binary", maxLength: 1500 }), fc.integer({ min: 0, max: 1000 }), (text, limit) => {
+    const cut = trimToBytes(text, limit);
+    const size = Buffer.byteLength(cut);
+    expect(size).toBeLessThanOrEqual(limit);
+    expect(cut.isWellFormed()).toBe(true);
+    expect(text.toWellFormed().startsWith(cut)).toBe(true);
+    if (cut !== text.toWellFormed()) expect(size).toBeGreaterThan(limit - 4);
+  }));
+  expect(trimToBytes("🎬".repeat(300), 1000)).toBe("🎬".repeat(250));
+});
