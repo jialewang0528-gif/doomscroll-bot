@@ -1,5 +1,6 @@
-import { askGemini } from "../analyze/gemini.ts";
-import { hasAddress, storable, visible } from "../analyze/text.ts";
+import { askGemini, type Answer } from "../analyze/gemini.ts";
+import { hasAddress, isKnownName, storable, visible } from "../analyze/text.ts";
+import { Failure } from "../media/failure.ts";
 import type { Research } from "../types.ts";
 
 type Finding = Research["findings"][number];
@@ -18,10 +19,10 @@ const RUN_IT = /\|\s*(?:[\w/-]*\/|sudo\b[^|\n]{0,40}\s)?(?:(?:ba|z|da|k|fi)?sh|i
 export function keepKnownLinks(text: string, known: string[]): string {
   const clean = visible(text);
   if (DOWNLOAD.test(clean) && RUN_IT.test(clean)) return "Left out: it told people to run a download straight in a shell.";
-  const allowed = new Set(["README.md", ...known.flatMap((url) => [url, url.replace(/\/$/, ""), new URL(url).hostname.replace(/^www\./, "")])]);
+  const allowed = new Set([...known.flatMap((url) => [url, url.replace(/\/$/, ""), new URL(url).hostname.replace(/^www\./, "")])]);
   return clean.replace(/[^\s<>"'`()[\]{}|,;]+/gu, (word) => {
     const end = /[.:!?*_]{0,5}$/.exec(word)!.index;
-    return allowed.has(word.slice(0, end)) || !hasAddress(word) ? word : `[link removed]${word.slice(end)}`;
+    return allowed.has(word.slice(0, end)) || isKnownName(word.slice(0, end)) || !hasAddress(word) ? word : `[link removed]${word.slice(end)}`;
   });
 }
 
@@ -45,14 +46,24 @@ function httpsOnly(urls: string[]): string[] {
   return [...new Set(links)].filter((url) => url.startsWith("https://") && url.length <= 1000).slice(0, 10);
 }
 
+/** Any refusal is final: the free tier has no search at all, and a used-up limit does not come back in time. */
+async function search(name: string, options: { fetchFn?: typeof fetch }): Promise<Answer> {
+  try {
+    return await askGemini({
+      system: SYSTEM,
+      input: [{ type: "text", text: `Name, as JSON data: ${JSON.stringify({ name: name.slice(0, 100) })}` }],
+      search: true,
+      ...options,
+    });
+  } catch (error) {
+    if (error instanceof Failure && /^gemini_http_4/.test(error.message)) throw new Failure(error.message, "never");
+    throw error;
+  }
+}
+
 /** Without a source from Google Search the answer is only the model's memory, so it is not kept. */
 export async function lookUpOnWeb(name: string, options: { fetchFn?: typeof fetch } = {}): Promise<Finding> {
-  const answer = await askGemini({
-    system: SYSTEM,
-    input: [{ type: "text", text: `Name, as JSON data: ${JSON.stringify({ name: name.slice(0, 100) })}` }],
-    search: true,
-    ...options,
-  });
+  const answer = await search(name, options);
   const sources = httpsOnly(answer.sources);
   if (sources.length === 0) return { mention: name, match: "not_found", repos: [], webSummary: null, sources: [] };
   // Another product may share the name, so this is never "confirmed", and without its own site it is only a guess.

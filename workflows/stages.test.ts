@@ -1,45 +1,56 @@
-import { afterEach, describe, expect, test, vi } from "vitest";
-import { Failure } from "../src/media/failure.ts";
-import { Analysis, type ErrorCode } from "../src/types.ts";
-import { asFailure, readProblem, replyText, retryAfterMs, searchText } from "./stages.ts";
-
-afterEach(() => vi.unstubAllEnvs());
+import { describe, expect, test } from "vitest";
+import { Analysis as AnalysisSchema, type Analysis } from "../src/types.ts";
+import { ERROR_CODES, FAILED, whyFrom, type Why } from "./reasons.ts";
+import { asFailure, replyText, searchText } from "./stages.ts";
 
 describe("what the owner reads", () => {
-  test.each<[ErrorCode, string]>([
-    ["video_unavailable", "I couldn't open that one, and it had no caption to save. Send me a screen recording of it instead."],
-    ["video_too_large", "That video is too big for me (over 100 MB). Send me a screen recording of the part you want."],
-    ["reader_failed", "I couldn't read that one. Send it again to retry, or send a screen recording."],
-    ["storage_failed", "I couldn't store that one. Send it again to retry."],
-    ["internal", "Something broke on my side. Send it again to retry."],
-  ])("%s", (error, text) => {
-    expect(replyText("failed", false, "", error)).toBe(text);
-    expect(text.length).toBeLessThan(120);
-  });
+  const full = { failed: false, partial: false, oneImage: false, title: "A title" };
+  const [failed, partial] = [{ ...full, failed: true, title: "" }, { ...full, partial: true }];
+  const reasons = Object.keys(FAILED) as Why[];
 
-  test("success, full and partial", () => {
-    expect(replyText("ready", false, "A title", null)).toBe("Saved: A title");
-    expect(replyText("ready", true, "A title", null)).toBe("Saved, but I could only read the caption: A title");
+  test.each<[Why, string]>([
+    ["link", "I can't read pasted links. Share the reel to me from inside Instagram instead."],
+    ["page", "Instagram gave me only a link to that one, with no caption. Send me a screen recording of it."],
+    ["gone", "Instagram wouldn't give me that one, and it had no caption. Send me a screen recording of it."],
+    ["too_large", "That video is over 100 MB, too big for me. Send me a screen recording of the part you want."],
+    ["quota", "I've used up today's reading limit. Send it again tomorrow."],
+    ["unreadable", "I couldn't read that one. Send it again to retry, or send a screen recording."],
+    ["internal", "Something broke on my side. Send it again to retry."],
+  ])("a failure: %s", (why, text) => expect(replyText(failed, why)).toBe(text));
+
+  test.each<[Why, string]>([
+    ["page", "Saved, but only from its caption: A title\nInstagram gave me just a link. Send a screen recording for the rest."],
+    ["too_large", "Saved, but only from its caption: A title\nThe video is over 100 MB. Send a screen recording of the part you want."],
+    ["quota", "Saved, but only from its caption: A title\nToday's reading limit is used up. Send it again tomorrow for the rest."],
+  ])("a partial reading: %s", (why, text) => expect(replyText(partial, why)).toBe(text));
+
+  test("every one is short and says what to do next", () => {
+    expect(replyText(full, null)).toBe("Saved: A title");
+    expect(replyText({ ...partial, oneImage: true }, null)).toBe("Saved one image: A title\nIf the post has more slides, send me screenshots of them.");
+    for (const why of reasons) {
+      for (const text of [replyText(failed, why), replyText(partial, why)]) {
+        expect(text.length).toBeLessThan(130);
+        expect(text).toMatch(/\b[Ss]end\b|Share/);
+      }
+    }
   });
 });
 
-test.each([["video_too_large", "video_too_large"], ["media_http_404", "video_unavailable"], ["gemini_blocked", "reader_failed"], ["database_unreachable", "internal"]])(
-  "the failure %s is reported as %s", (code, expected) => expect(readProblem(new Failure(code, "never"))).toBe(expected));
+test.each([["video_too_large", "too_large", "video_too_large"], ["media_http_404", "gone", "video_unavailable"], ["gemini_blocked", "unreadable", "reader_failed"], ["gemini_quota", "quota", "reader_failed"], ["database_unreachable", "internal", "internal"], ["killed", "internal", "internal"]])(
+  "the failure %s is told as %s and stored as %s", (code, why, stored) => {
+    expect(whyFrom(code)).toBe(why);
+    expect(ERROR_CODES[whyFrom(code)]).toBe(stored);
+  });
 
 test("our own errors become codes, and only an unreachable database is waited for", () => {
   const secret = "postgres://user:password@host";
   const postgres = (code: string) => Object.assign(new Error(secret), { code });
   expect(asFailure(postgres("22P05"))).toMatchObject({ message: "internal_error", retry: "again" });
   expect(asFailure(new TypeError(secret))).toMatchObject({ message: "internal_error", retry: "again" });
-  expect(asFailure(Analysis.safeParse({}).error)).toMatchObject({ message: "internal_error", retry: "again" });
+  expect(asFailure(AnalysisSchema.safeParse({}).error)).toMatchObject({ message: "internal_error", retry: "again" });
   for (const error of [postgres("ECONNREFUSED"), postgres("57P01"), new Error(secret), secret]) {
     expect(asFailure(error)).toMatchObject({ message: "database_unreachable", retry: "wait" });
   }
-});
-
-test("schedules are in seconds", () => {
-  vi.stubEnv("STAGE_RETRY_DELAY_MS", undefined);
-  expect(retryAfterMs(30)).toBe(30_000);
 });
 
 test("a repo is found by its full name even if the reel only said its short name", () => {

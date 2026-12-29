@@ -129,7 +129,7 @@ describe("researching a whole reel", () => {
       ],
     });
     const fetchFn = world({ repos: [repo("acme/tool")], gemini: gemini("x") });
-    await findAll(reel, attack, true, { fetchFn, now });
+    (await findAll(reel, attack, { fetchFn, now })).findings;
     const requested = fetchFn.mock.calls.map(([url]) => new URL(String(url)));
     expect(new Set(requested.map((url) => url.host))).toEqual(new Set(["api.github.com", "generativelanguage.googleapis.com"]));
     for (const url of requested.filter((item) => item.host === "api.github.com")) {
@@ -142,19 +142,35 @@ describe("researching a whole reel", () => {
     expect(targetsIn(reel, "github.com/acme/tool")).toHaveLength(2);
   });
 
-  test("one broken lookup is retried, then recorded as a gap beside the others", async () => {
+  test("one broken lookup is a gap beside the others, and only it is looked up again", async () => {
     const reel = analysis({ onScreenText: "github.com/acme/tool", mentions: [{ name: "Cursor", kind: "tool", urlSeen: null }] });
-    const fetchFn = world({ repos: [repo("acme/tool")], gemini: () => new Response("", { status: 503 }) });
-    await expect(findAll(reel, null, false, { fetchFn, now })).rejects.toMatchObject({ message: "gemini_http_503" });
-    const found = await findAll(reel, null, true, { fetchFn, now });
-    expect(found.map((item) => item.match)).toEqual(["confirmed", "uncertain"]);
-    expect(found[1]!.webSummary).toContain("Not checked");
+    const saved: string[][] = [];
+    const first = await findAll(reel, null, { fetchFn: world({ repos: [repo("acme/tool")], gemini: () => new Response("", { status: 503 }) }), now, onFound: (found) => saved.push(found.map((item) => item.match)) });
+    expect(first.failure).toMatchObject({ message: "gemini_http_503", retry: "wait" });
+    expect(first.findings.map((item) => item.match)).toEqual(["confirmed", "uncertain"]);
+    expect(first.findings[1]!.webSummary).toContain("Not checked");
+    expect(saved).toEqual([["confirmed", "uncertain"]]);
+    const second = world({ gemini: gemini("An editor.", ["https://cursor.com/"]) });
+    const retried = await findAll(reel, null, { fetchFn: second, now, known: first.findings });
+    expect(retried).toMatchObject({ failure: null, findings: [{ match: "confirmed" }, { match: "likely" }] });
+    expect(second).toHaveBeenCalledTimes(1);
   });
+
+  test.each([[429, "rate_limit_exceeded"], [429, "quota_exceeded"], [403, "permission_denied"], [400, "invalid_request"]])(
+    "a search refused with %i %s is a gap at once, and is never asked for again", async (status, code) => {
+      const reel = analysis({ mentions: [{ name: "Cursor", kind: "tool", urlSeen: null }] });
+      const fetchFn = world({ gemini: () => Response.json({ error: { code } }, { status }) });
+      const { findings, failure } = await findAll(reel, null, { fetchFn });
+      expect(failure).toBeNull();
+      expect(findings[0]!.webSummary).toBe("Not checked: the lookup was refused. This is a gap, not a result.");
+      await findAll(reel, null, { fetchFn, known: findings });
+      expect(fetchFn).toHaveBeenCalledTimes(1);
+    });
 
   test("a long list is capped, and the rest is named as not checked", async () => {
     const reel = analysis({ mentions: Array.from({ length: 12 }, (_, i) => ({ name: `tool${i}`, kind: "github_repo" as const, urlSeen: null })) });
     const fetchFn = world({});
-    const found = await findAll(reel, null, true, { fetchFn, now });
+    const found = (await findAll(reel, null, { fetchFn, now })).findings;
     expect(fetchFn).toHaveBeenCalledTimes(8);
     expect(found).toHaveLength(12);
     expect(found[11]!.webSummary).toContain("too many");

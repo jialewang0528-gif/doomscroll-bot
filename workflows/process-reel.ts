@@ -1,60 +1,106 @@
-import type { ErrorCode } from "../src/types.ts";
-import { cleanUp, finish, readCaptionOnly, readProblem, readVideo, research, runStage, type StageResult } from "./stages.ts";
-import { DATABASE_ONLY, EXTRAS, READING } from "./schedule.ts";
+import { sleep } from "workflow";
+import { DATABASE_ONLY, EXTRAS, KILLED, nextWait, READING, SLOW_AFTER_SECONDS, type Failed } from "./schedule.ts";
+import { whyFrom, type Why } from "./reasons.ts";
+import { cleanUp, explain, finish, readCaptionOnly, readVideo, reply, research, sayItIsSlow, tryOnce, type Outcome, type Reading } from "./stages.ts";
 
 /**
  * Reads and researches one reel. Steps pass only ids: everything else is in Postgres and private storage,
  * so nothing from the reel is kept in the workflow's own log.
+ *
+ * Every step makes one try. The retries are counted here, because this function's progress survives a killed
+ * process, and a step's own memory does not.
  */
 export async function processReel(itemId: string, attempt: number): Promise<void> {
   "use workflow";
-  let problem: ErrorCode = "internal";
-  try {
-    problem = await readAndResearch(itemId, attempt);
-  } catch {
-    // A step that crashed too often. The item still gets an ending below.
+  const reading = await readAndSayIfSlow(itemId, attempt);
+  if (reading.saved) {
+    // He hears back now. Research goes on without him.
+    await persist(EXTRAS, () => replyStep(itemId, attempt, reading.why));
+    await persist(EXTRAS, () => researchStep(itemId, attempt));
+    await persist(EXTRAS, () => explainStep(itemId, attempt));
   }
-  try {
-    await finishStep(itemId, attempt, problem);
-  } finally {
-    await cleanUpStep(itemId, attempt);
+  await persist(DATABASE_ONLY, () => finishStep(itemId, attempt, reading.why));
+  await persist(READING, () => cleanUpStep(itemId, attempt));
+}
+
+/** Tries a step until it works or its kind of failure has used up its tries. Then it returns the failure. */
+async function persist<T>(delays: readonly number[], step: (tries: number) => Promise<Outcome<T>>): Promise<Outcome<T>> {
+  const spent = { wait: 0, again: 0 };
+  for (;;) {
+    const outcome = await step(spent.wait + spent.again).catch((): { failed: Failed } => ({ failed: KILLED }));
+    if ("result" in outcome) return outcome;
+    const seconds = nextWait(spent, outcome.failed, delays);
+    if (seconds === null) return outcome;
+    await pause(seconds, process.env.STAGE_RETRY_DELAY_MS);
   }
 }
 
-/** Returns why there is no reading. The value is not used when there is one. */
-async function readAndResearch(itemId: string, attempt: number): Promise<ErrorCode> {
-  let result = await readVideoStep(itemId, attempt);
-  if (result !== "ok" && result !== "stop") result = await readCaptionStep(itemId, attempt, result);
-  if (result === "ok") result = await researchStep(itemId, attempt);
-  return result === "ok" || result === "stop" ? "internal" : result;
+/** Tests set the variables so that they do not wait for hours. */
+async function pause(seconds: number, override: string | undefined): Promise<void> {
+  const milliseconds = Number(override ?? seconds * 1000);
+  if (milliseconds > 0) await sleep(milliseconds);
 }
 
-async function readVideoStep(itemId: string, attempt: number): Promise<StageResult> {
-  "use step";
-  return runStage<StageResult>({ name: "read", itemId, delays: READING, work: (tries) => readVideo(itemId, attempt, tries), giveUp: readProblem });
+async function readAndSayIfSlow(itemId: string, attempt: number): Promise<Reading> {
+  const reading = read(itemId, attempt);
+  const slow = pause(SLOW_AFTER_SECONDS, process.env.SLOW_NOTICE_MS).then(() => "slow" as const);
+  // Waited for, so the notice can never come after the answer.
+  if ((await Promise.race([reading, slow])) === "slow") await slowStep(itemId, attempt).catch(() => {});
+  return reading;
 }
-readVideoStep.maxRetries = READING.length;
 
-async function readCaptionStep(itemId: string, attempt: number, problem: ErrorCode): Promise<StageResult> {
-  "use step";
-  return runStage<StageResult>({ name: "caption", itemId, delays: EXTRAS, work: () => readCaptionOnly(itemId, attempt, problem), giveUp: () => problem });
+async function read(itemId: string, attempt: number): Promise<Reading> {
+  const video = await persist(READING, (tries) => readVideoStep(itemId, attempt, tries));
+  const reading: Reading = "result" in video ? video.result : { saved: false, why: whyFrom(video.failed.code) };
+  if (reading.saved || !reading.why) return reading;
+  const caption = await persist(EXTRAS, () => readCaptionStep(itemId, attempt));
+  return { saved: "result" in caption && caption.result, why: reading.why };
 }
-readCaptionStep.maxRetries = EXTRAS.length;
 
-async function researchStep(itemId: string, attempt: number): Promise<StageResult> {
+async function readVideoStep(itemId: string, attempt: number, tries: number): Promise<Outcome<Reading>> {
   "use step";
-  return runStage<StageResult>({ name: "research", itemId, delays: EXTRAS, work: (tries) => research(itemId, attempt, tries), giveUp: () => "stop" });
+  return tryOnce("read", itemId, () => readVideo(itemId, attempt, tries === 0));
 }
-researchStep.maxRetries = EXTRAS.length;
+readVideoStep.maxRetries = 0;
 
-async function finishStep(itemId: string, attempt: number, problem: ErrorCode): Promise<StageResult> {
+async function readCaptionStep(itemId: string, attempt: number): Promise<Outcome<boolean>> {
   "use step";
-  return runStage<StageResult>({ name: "finish", itemId, delays: DATABASE_ONLY, work: () => finish(itemId, attempt, problem), giveUp: () => "stop" });
+  return tryOnce("caption", itemId, () => readCaptionOnly(itemId, attempt));
 }
-finishStep.maxRetries = DATABASE_ONLY.length;
+readCaptionStep.maxRetries = 0;
 
-async function cleanUpStep(itemId: string, attempt: number): Promise<StageResult> {
+async function slowStep(itemId: string, attempt: number): Promise<Outcome<void>> {
   "use step";
-  return runStage<StageResult>({ name: "clean_up", itemId, delays: READING, work: () => cleanUp(itemId, attempt), giveUp: () => "stop" });
+  return tryOnce("slow_notice", itemId, () => sayItIsSlow(itemId, attempt));
 }
-cleanUpStep.maxRetries = READING.length;
+slowStep.maxRetries = 0;
+
+async function replyStep(itemId: string, attempt: number, why: Why | null): Promise<Outcome<void>> {
+  "use step";
+  return tryOnce("reply", itemId, () => reply(itemId, attempt, why));
+}
+replyStep.maxRetries = 0;
+
+async function researchStep(itemId: string, attempt: number): Promise<Outcome<void>> {
+  "use step";
+  return tryOnce("research", itemId, () => research(itemId, attempt));
+}
+researchStep.maxRetries = 0;
+
+async function explainStep(itemId: string, attempt: number): Promise<Outcome<void>> {
+  "use step";
+  return tryOnce("explain", itemId, () => explain(itemId, attempt));
+}
+explainStep.maxRetries = 0;
+
+async function finishStep(itemId: string, attempt: number, why: Why | null): Promise<Outcome<void>> {
+  "use step";
+  return tryOnce("finish", itemId, () => finish(itemId, attempt, why));
+}
+finishStep.maxRetries = 0;
+
+async function cleanUpStep(itemId: string, attempt: number): Promise<Outcome<void>> {
+  "use step";
+  return tryOnce("clean_up", itemId, () => cleanUp(itemId, attempt));
+}
+cleanUpStep.maxRetries = 0;

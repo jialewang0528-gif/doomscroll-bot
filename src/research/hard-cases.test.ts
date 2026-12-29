@@ -84,7 +84,7 @@ const CASES: Case[] = [
 
 test.each(CASES)("%s", async (_why, { caption, ...reel }, expected) => {
   const analysis: Analysis = { title: "t", summary: "s", speech: "", onScreenText: "", steps: [], mentions: [], ...reel };
-  const found = await findAll(analysis, caption ?? null, true, { fetchFn, now: new Date("2026-12-29T00:00:00Z") });
+  const found = (await findAll(analysis, caption ?? null, { fetchFn, now: new Date("2026-12-29T00:00:00Z") })).findings;
   expect(found.map(({ match, repos }) => `${match}: ${repos[0]?.fullName ?? ""}`)).toEqual(expected);
   // Everything short of sure shows its reason or its candidates.
   for (const { match, repos } of found) if (match === "uncertain" && repos[0]) expect(repos[0].signals[0]).toMatch(/name|owner/i);
@@ -92,6 +92,6 @@ test.each(CASES)("%s", async (_why, { caption, ...reel }, expected) => {
 
 test("a less known repo is told apart from the famous one with its name", async () => {
   const analysis: Analysis = { title: "t", summary: "s", speech: "", onScreenText: "github.com/someone/react", steps: [], mentions: [] };
-  const [found] = await findAll(analysis, null, true, { fetchFn });
+  const [found] = (await findAll(analysis, null, { fetchFn })).findings;
   expect(found!.repos[0]!.signals).toContain("A far more popular repo has the same name: facebook/react");
 });

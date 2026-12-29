@@ -18,10 +18,37 @@ export function hasAddress(word: string): boolean {
   return [...endings].some(([, ending]) => !NOT_DOMAINS.has(ending!.toLowerCase()));
 }
 
+/** Real sites of well-known products. If Instagram turns one of these names into a link, it leads to that product. */
+const KNOWN_SITES = new Set([
+  "claude.ai", "character.ai", "perplexity.ai", "copy.ai", "fast.ai", "cal.com", "monday.com", "make.com", "booking.com", "notion.so", "val.town", "bolt.new", "v0.dev", "lovable.dev", "n8n.io",
+]);
+
+/** Names with a dot that are safe to show: those sites, and files such as CLAUDE.md. */
+export const isKnownName = (word: string) => KNOWN_SITES.has(word.toLowerCase()) || /^[A-Z][A-Z_-]*\.md$/.test(word);
+
+/** Letters of scripts that are written without spaces, so a name can stand right next to them. */
+const UNSPACED = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\u3001\u3008-\u301b`;
+const WORD = new RegExp(`[^\\s${UNSPACED}]+`, "gu");
+
+/** What may stay of one word: all of it, the name without its ending, or nothing. */
+function withoutLink(word: string): string {
+  if (word.includes("@")) return "";
+  if (!hasAddress(word)) return word;
+  const [, before, core, after] = /^([^\p{L}\p{N}]*)(.*?)([^\p{L}\p{N}]*)$/su.exec(word)!;
+  if (isKnownName(core!)) return word;
+  // "Krea.ai" is how a product is written, and "Krea" is still its name. "krea.ai" is how a link is written.
+  const product = /^(\p{Lu}[\p{L}\p{N}-]*)\.\p{L}+$/u.exec(core!);
+  return product ? `${before}${product[1]}${after}` : "";
+}
+
 /** A title written by a stranger, made safe to send in a DM: one line, nothing clickable, no hidden characters. */
 export function replyTitle(title: string): string {
-  const words = visible(title).split(/\s+/u).filter((word) => word && !word.includes("@") && !hasAddress(word));
-  const letters = [...words.join(" ")];
+  const text = visible(title)
+    .replace(WORD, withoutLink)
+    // Between two such scripts there are no words to judge, so a dot that could join a name is taken out.
+    .replace(new RegExp(`(?<=[${UNSPACED}])\\.(?=\\p{L})`, "gu"), " ")
+    .replace(/\s+/gu, " ").trim();
+  const letters = [...text];
   if (letters.length === 0) return "your reel";
-  return letters.length <= 80 ? letters.join("") : `${letters.slice(0, 79).join("").trimEnd()}\u2026`;
+  return letters.length <= 80 ? text : `${letters.slice(0, 79).join("").trimEnd()}\u2026`;
 }

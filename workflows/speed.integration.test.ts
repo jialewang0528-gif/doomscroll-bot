@@ -43,10 +43,11 @@ test("from share to reply, everything but the model takes a few seconds", async 
   let modelSeconds = 0;
   let covered = 0;
   for (const [from, to] of model.sort((a, b) => a[0] - b[0])) {
-    modelSeconds += Math.max(0, to - Math.max(from, covered));
+    // Only what he waited for. Research goes on after the reply.
+    modelSeconds += Math.max(0, Math.min(to, repliedAt) - Math.max(from, covered));
     covered = Math.max(covered, to);
   }
   const rest = repliedAt - modelSeconds;
   process.stdout.write(`speed: reply after ${repliedAt.toFixed(1)}s, model ${modelSeconds.toFixed(1)}s, everything else ${rest.toFixed(1)}s, ${count.http} requests, ${count.database} statements\n`);
-  expect(rest).toBeLessThan(60);
+  expect(rest).toBeLessThan(20);
 });

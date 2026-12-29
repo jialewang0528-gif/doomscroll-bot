@@ -49,6 +49,151 @@ describe("a normal reel", () => {
   });
 });
 
+describe("what he hears, and when", () => {
+  const speech = () => world.messages.map(({ text }) => text);
+
+  test("the answer comes as soon as the reel is read, and research goes on without a second one", async () => {
+    let seen: unknown;
+    const id = await addItem();
+    world.onEffect = async ({ url, when }) => {
+      if (seen || when !== "before" || url?.hostname !== "api.github.com") return;
+      seen = [speech(), await readItem(id)];
+    };
+    await run(id);
+    expect(seen).toMatchObject([["Saved: Try acme/tool"], { status: "processing", analysis: { title: READING.title } }]);
+    expect(speech()).toEqual(["Saved: Try acme/tool"]);
+    expect(await readItem(id)).toMatchObject({ status: "ready" });
+  });
+
+  test("research that is refused or down never delays the answer", async () => {
+    world.override = (url, body) => (body.includes("google_search") ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429 }) : url.hostname === "api.github.com" ? down() : null);
+    let researchAt = 0;
+    world.onEffect = async ({ url, when }) => { if (when === "before" && url?.hostname === "api.github.com") researchAt ||= speech().length; };
+    const id = await addItem();
+    await run(id);
+    expect(researchAt).toBe(1);
+    expect(world.asks.filter((ask) => ask.includes("google_search"))).toHaveLength(1);
+    expect((await readItem(id))!.research!.findings.map(({ webSummary }) => webSummary)).toEqual([expect.stringContaining("did not work"), expect.stringContaining("refused")]);
+  });
+
+  /** Reading takes this long, and he is told that it is slow after a tenth of a second. */
+  function readSlowly(milliseconds: number) {
+    process.env.SLOW_NOTICE_MS = "100";
+    world.onEffect = async ({ url, body, when }) => { if (when === "before" && url && isGemini(url) && body.includes('"type":"video"')) await new Promise((resolve) => setTimeout(resolve, milliseconds)); };
+  }
+  const SLOW = "Got it. Reading is slow right now, I'll message you when it's done.";
+
+  test("a slow reading is announced once, before the answer", async () => {
+    readSlowly(2500);
+    await run(await addItem());
+    expect(speech()).toEqual([SLOW, "Saved: Try acme/tool"]);
+  });
+
+  test("Google being busy for a while is announced once, however often it is asked", async () => {
+    let asked = 0;
+    process.env.SLOW_NOTICE_MS = "100";
+    process.env.STAGE_RETRY_DELAY_MS = "700";
+    world.override = (url) => (isGemini(url) && asked++ < 4 ? Response.json({ error: { code: "rate_limit_exceeded" } }, { status: 429 }) : null);
+    await run(await addItem());
+    expect(speech()).toEqual([SLOW, "Saved: Try acme/tool"]);
+  });
+
+  test("an unsend during a slow reading stops the notice and the answer", async () => {
+    readSlowly(2500);
+    const id = await addItem();
+    const running = run(id);
+    await db().query("DELETE FROM items WHERE id = $1", [id]);
+    await running;
+    expect(speech()).toEqual([]);
+  });
+
+  test("a used-up day ends at once and says so", async () => {
+    world.override = (url) => (isGemini(url) ? Response.json({ error: { code: "quota_exceeded" } }, { status: 429 }) : null);
+    await run(await addItem());
+    await run(await addItem({ caption: null }));
+    expect(speech()).toEqual(["Saved, but only from its caption: My caption\nToday's reading limit is used up. Send it again tomorrow for the rest.", "I've used up today's reading limit. Send it again tomorrow."]);
+    expect(world.asks).toHaveLength(3);
+  });
+
+  test("a pasted link is told to be shared instead", async () => {
+    const id = await addItem({ sourceUrl: "https://www.instagram.com/reel/abc/", caption: null });
+    await db().query("UPDATE items SET kind = 'link' WHERE id = $1", [id]);
+    await run(id);
+    expect(speech()).toEqual(["I can't read pasted links. Share the reel to me from inside Instagram instead."]);
+  });
+
+  test("one image of a post is not called fully read", async () => {
+    world.override = (url) => (url.href === VIDEO_URL ? new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0]), { headers: { "content-type": "image/jpeg" } }) : null);
+    const [post, photo] = [await addItem(), await addItem()];
+    await db().query("UPDATE items SET kind = CASE WHEN id = $1 THEN 'ig_post' ELSE 'image' END", [post]);
+    await run(post);
+    await run(photo);
+    expect(await readItem(post)).toMatchObject({ status: "ready", partial: true, analysis: { speech: READING.speech, summary: expect.stringMatching(/^It shows a tool\. \(Only one image/) } });
+    expect(await readItem(photo)).toMatchObject({ status: "ready", partial: false, analysis: { summary: READING.summary } });
+    expect(speech()).toEqual(["Saved one image: Try acme/tool\nIf the post has more slides, send me screenshots of them.", "Saved: Try acme/tool"]);
+  });
+
+  test("a run that died after answering is finished without a second answer or notice", async () => {
+    process.env.SLOW_NOTICE_MS = "0";
+    const id = await addItem();
+    await db().query("UPDATE items SET attempt = 2, analysis = $2 WHERE id = $1", [id, JSON.stringify(READING)]);
+    await db().query("INSERT INTO replies (reply_key) VALUES ($1)", [`item:${id}:1`]);
+    await run(id, 2);
+    expect(await readItem(id)).toMatchObject({ status: "ready" });
+    expect(speech()).toEqual([]);
+  });
+
+  test("a run that died after the notice does not send it again, but does answer", async () => {
+    readSlowly(1500);
+    const id = await addItem();
+    await db().query("UPDATE items SET attempt = 2 WHERE id = $1", [id]);
+    await db().query("INSERT INTO replies (reply_key) VALUES ($1)", [`slow:${id}:1`]);
+    await run(id, 2);
+    expect(speech()).toEqual(["Saved: Try acme/tool"]);
+  });
+});
+
+describe("tries are counted by kind", () => {
+  test.each([0, 1, 2, 3])("%i outages of Meta do not use up the tries of one odd answer", async (outage) => {
+    let [meta, answers] = [0, 0];
+    world.override = (url) => {
+      if (url.href === VIDEO_URL && meta++ < outage) return down();
+      return isGemini(url) && answers++ === 0 ? geminiAnswer("not json") : null;
+    };
+    const id = await addItem({ caption: null });
+    await run(id);
+    expect(await readItem(id)).toMatchObject({ status: "ready" });
+  });
+
+  test("a failed GitHub lookup does not repeat the paid searches", async () => {
+    const tools = Array.from({ length: 7 }, (_, i) => ({ name: `Tool${i}`, kind: "tool", urlSeen: null }));
+    world.override = (url, body) => {
+      if (url.hostname === "api.github.com") return new Response("", { status: 403 });
+      return isGemini(url) && body.includes('"type":"video"') ? geminiAnswer({ ...READING, mentions: tools }) : null;
+    };
+    await run(await addItem());
+    expect(world.asks.filter((ask) => ask.includes("google_search"))).toHaveLength(7);
+  });
+});
+
+test("a server frozen while giving an ending lets go of the item by itself", { timeout: 20_000 }, async () => {
+  let frozenAt = 0;
+  const id = await addItem();
+  world.onEffect = async ({ when, body }) => {
+    if (frozenAt || when !== "before" || !body.includes("SET status = 'ready'")) return;
+    frozenAt = Date.now();
+    await new Promise((resolve) => setTimeout(resolve, 7000));
+  };
+  const running = run(id);
+  await vi.waitUntil(() => frozenAt > 0, { timeout: 5000 });
+  world.onEffect = null;
+  await db().query("UPDATE items SET updated_at = now() WHERE id = $1", [id]);
+  expect(Date.now() - frozenAt).toBeLessThan(6500);
+  await running;
+  expect(await readItem(id)).toMatchObject({ status: "ready" });
+  expect(world.messages).toHaveLength(1);
+});
+
 describe("work already paid for", () => {
   test.each([
     ["a video was read", "analysis", {}],
@@ -160,7 +305,7 @@ describe("an unsend or a newer attempt midway", () => {
     const readBefore = JSON.stringify({ ...READING, title: "From before" });
     for (const [partial, title] of [[true, READING.title], [false, "From before"]] as const) {
       const id = await addItem();
-      await db().query("UPDATE items SET attempt = 2, status = 'received', partial = $2, analysis = $3 WHERE id = $1", [id, partial, readBefore]);
+      await db().query("UPDATE items SET attempt = 2, status = 'received', partial = $2, analysis = $3, search_text = CASE WHEN $2 THEN 'an ending' ELSE '' END WHERE id = $1", [id, partial, readBefore]);
       await run(id, 2);
       expect(await readItem(id)).toMatchObject({ status: "ready", partial: false, analysis: { title } });
     }
@@ -174,23 +319,24 @@ describe("an unsend or a newer attempt midway", () => {
     await db().query("UPDATE items SET attempt = 2, status = 'received', error_code = NULL WHERE id = $1", [id]);
     await run(id, 2);
     expect(await readItem(id)).toMatchObject({ status: "ready", partial: false });
-    expect(world.messages.map(({ text }) => text)).toEqual([expect.stringMatching(/^I couldn't open/), "Saved: Try acme/tool"]);
+    expect(world.messages.map(({ text }) => text)).toEqual([expect.stringMatching(/^Instagram wouldn't give me that one/), "Saved: Try acme/tool"]);
   });
 });
 
 describe("when only part of it can be read", () => {
-  const onlyCaption = "Saved, but I could only read the caption: Try acme/tool";
+  const linkOnly = "Instagram gave me just a link. Send a screen recording for the rest.";
+  const gone = "Instagram wouldn't give me the video. Send a screen recording for the rest.";
   test.each([
-    ["an instagram.com page", { sourceUrl: "https://www.instagram.com/reel/abc/" }, null],
-    ["no URL", { sourceUrl: null }, null],
-    ["an HTML answer", {}, () => new Response("<html>", { headers: { "content-type": "text/html" } })],
-    ["a deleted video", {}, () => new Response("", { status: 410 })],
-  ])("%s gives a partial result from the caption, without scraping", async (_name, fields, video) => {
+    ["an instagram.com page", { sourceUrl: "https://www.instagram.com/reel/abc/" }, null, linkOnly],
+    ["no URL", { sourceUrl: null }, null, linkOnly],
+    ["an HTML answer", {}, () => new Response("<html>", { headers: { "content-type": "text/html" } }), linkOnly],
+    ["a deleted video", {}, () => new Response("", { status: 410 }), gone],
+  ])("%s gives a partial result from the caption, without scraping", async (_name, fields, video, reason) => {
     world.override = (url) => (video && url.href === VIDEO_URL ? video() : null);
     const id = await addItem(fields);
     await run(id);
     expect(await readItem(id)).toMatchObject({ status: "ready", partial: true, analysis: { speech: "", onScreenText: "" } });
-    expect(world.messages).toEqual([{ to: OWNER_ID, text: onlyCaption }]);
+    expect(world.messages).toEqual([{ to: OWNER_ID, text: `Saved, but only from its caption: Try acme/tool\n${reason}` }]);
     expect(world.requests.some((url) => url.hostname.endsWith("instagram.com"))).toBe(false);
   });
 
@@ -208,7 +354,7 @@ describe("when only part of it can be read", () => {
     const item = await readItem(id);
     expect(item).toMatchObject({ status: "ready", partial: true, analysis: { summary: "First line github.com/acme/tool\nmore" } });
     expect(item!.research!.findings[0]!.webSummary).toContain("Not checked");
-    expect(world.messages[0]!.text).toBe("Saved, but I could only read the caption: First line");
+    expect(world.messages[0]!.text).toBe("Saved, but only from its caption: First line\nI couldn't read the video. Send it again, or send a screen recording.");
   });
 
   test("garbage from the reader is tried three times, then given up", async () => {

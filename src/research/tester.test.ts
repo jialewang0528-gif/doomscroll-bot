@@ -36,7 +36,7 @@ function github(repo: Known) {
 async function grade(repo: Known) {
   const analysis: Analysis = { title: "t", summary: "s", speech: "", onScreenText: `https://github.com/${repo.name}`, steps: [], mentions: [] };
   const world = github(repo);
-  const [found] = await findAll(analysis, null, true, { fetchFn: world.fetchFn, now });
+  const [found] = (await findAll(analysis, null, { fetchFn: world.fetchFn, now })).findings;
   return { match: found!.match, names: found!.repos.map(({ fullName }) => fullName), signals: found!.repos[0]!.signals, ...world.counts() };
 }
 const recent = "2026-12-20T00:00:00Z";

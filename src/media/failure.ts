@@ -9,10 +9,13 @@ export type Retry = "wait" | "again" | "never";
 /** The message is always a short code. It is logged and stored, so it must never hold a URL, text, or a key. */
 export class Failure extends Error {
   readonly retry: Retry;
-  constructor(code: string, retry: Retry) {
+  /** How long the other side asked us to wait. */
+  readonly afterSeconds: number;
+  constructor(code: string, retry: Retry, afterSeconds = 0) {
     super(code);
     this.name = "Failure";
     this.retry = retry;
+    this.afterSeconds = afterSeconds;
   }
 }
 

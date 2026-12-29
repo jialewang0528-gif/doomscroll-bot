@@ -7,7 +7,7 @@ import { lookUpRepo, searchRepo } from "./github.ts";
 import { parseRepo, refKey, repoUrlsIn, type RepoRef } from "./repo-ref.ts";
 import { keepKnownLinks, lookUpOnWeb } from "./web.ts";
 
-type Finding = Research["findings"][number];
+export type Finding = Research["findings"][number];
 type Target = { mention: string; ref: RepoRef | null; where: "github" | "web" };
 type Options = { fetchFn?: typeof fetch; now?: Date };
 
@@ -37,8 +37,8 @@ export function targetsIn(analysis: Analysis, caption: string | null): Target[] 
 
 const gap = (mention: string, reason: string): Finding => ({ mention, match: "uncertain", repos: [], webSummary: reason, sources: [] });
 
-export const notChecked = (targets: Target[]): Finding[] =>
-  targets.map(({ mention }) => gap(mention, "Not checked: the lookup did not work. This is a gap, not a result."));
+const FAILED_LOOKUP = "Not checked: the lookup did not work. This is a gap, not a result.";
+export const notChecked = (targets: Target[]): Finding[] => targets.map(({ mention }) => gap(mention, FAILED_LOOKUP));
 
 async function lookUp(target: Target, writtenText: string, options: Options): Promise<Finding> {
   if (target.where === "web") return lookUpOnWeb(target.mention, options.fetchFn ? { fetchFn: options.fetchFn } : {});
@@ -46,22 +46,33 @@ async function lookUp(target: Target, writtenText: string, options: Options): Pr
   return { ...found, mention: target.mention };
 }
 
+type FindOptions = Options & { known?: Finding[]; onFound?: (findings: Finding[]) => void };
+
 /**
- * Looks up everything a reel named. On the last try, what could not be looked up is recorded as a gap,
- * so one broken lookup never loses the others.
+ * Looks up everything a reel named, except what an earlier try already found. What could not be looked up is a stated
+ * gap. `failure` is set if trying again could fill one.
  */
-export async function findAll(analysis: Analysis, caption: string | null, lastTry: boolean, options: Options = {}): Promise<Finding[]> {
+export async function findAll(analysis: Analysis, caption: string | null, options: FindOptions = {}): Promise<{ findings: Finding[]; failure: Failure | null }> {
+  const { known = [], onFound } = options;
   const targets = targetsIn(analysis, caption);
   const writtenText = `${analysis.onScreenText}\n${caption ?? ""}`;
-  const results = await Promise.allSettled(targets.slice(0, MAX_LOOKUPS).map((target) => lookUp(target, writtenText, options)));
-  const failed = results.flatMap((result) => (result.status === "rejected" ? [result.reason as unknown] : []));
-  const worthRetrying = failed.find((reason) => !(reason instanceof Failure) || reason.retry !== "never");
-  // Always "wait", so the last try is reached and what did work is saved.
-  if (worthRetrying && !lastTry) throw new Failure(worthRetrying instanceof Failure ? worthRetrying.message : "lookup_failed", "wait");
-  return [
-    ...results.map((result, i) => (result.status === "fulfilled" ? result.value : notChecked([targets[i]!])[0]!)),
-    ...targets.slice(MAX_LOOKUPS).map(({ mention }) => gap(mention, "Not checked: this reel named too many things.")),
-  ];
+  const findings = targets.map((target, i) => known[i] ?? (i < MAX_LOOKUPS ? notChecked([target])[0]! : gap(target.mention, "Not checked: this reel named too many things.")));
+  let failure: Failure | null = null;
+  await Promise.all(targets.map(async (target, i) => {
+    if (findings[i]!.webSummary !== FAILED_LOOKUP) return;
+    try {
+      findings[i] = await lookUp(target, writtenText, options);
+    } catch (error) {
+      const reason = error instanceof Failure ? error : new Failure("lookup_failed", "again");
+      if (reason.retry !== "never") {
+        failure = reason;
+        return;
+      }
+      findings[i] = gap(target.mention, "Not checked: the lookup was refused. This is a gap, not a result.");
+    }
+    onFound?.(findings);
+  }));
+  return { findings, failure };
 }
 
 const HOW_TO_SYSTEM = [
