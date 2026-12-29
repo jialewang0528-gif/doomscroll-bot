@@ -13,12 +13,13 @@ import { Analysis, Research, type ErrorCode, type ItemStatus } from "../src/type
 /** "stop" means this run no longer owns the item: it was unsent, finished, or a newer attempt took over. */
 export type StageResult = "ok" | "stop" | ErrorCode;
 
+type Tries = { first: boolean; last: boolean };
 type Stage<T> = {
   name: string;
   itemId: string;
   /** Seconds to wait before each retry. */
   delays: readonly number[];
-  work: (lastTry: boolean) => Promise<T>;
+  work: (tries: Tries) => Promise<T>;
   giveUp: (failure: Failure) => T;
 };
 
@@ -41,7 +42,7 @@ function retryAfterMs(seconds: number): number {
 export async function runStage<T>({ name, itemId, delays, work, giveUp }: Stage<T>): Promise<T> {
   const { attempt } = getStepMetadata();
   try {
-    return await work(attempt > delays.length);
+    return await work({ first: attempt === 1, last: attempt > delays.length });
   } catch (error) {
     const failure = asFailure(error);
     console.warn("stage_failed", { stage: name, itemId, attempt, code: failure.message });
@@ -54,66 +55,60 @@ export async function runStage<T>({ name, itemId, delays, work, giveUp }: Stage<
 
 const MINE = "id = $1 AND attempt = $2 AND status = 'processing'";
 
-export async function begin(itemId: string, attempt: number): Promise<StageResult> {
-  // A new attempt reads the video again if the last one only got the caption. A full reading is kept.
-  const { rowCount } = await db().query(
-    `UPDATE items SET status = 'processing', updated_at = now(), error_code = NULL, partial = false,
+type Work = { sourceUrl: string | null; caption: string | null; analysis: Analysis | null; research: Research | null };
+const WORK = `source_url AS "sourceUrl", caption, analysis, research`;
+
+/**
+ * Takes the item for this attempt. The video's path is recorded before the video exists, so a crash can never
+ * leave one that nothing points to. A new attempt reads the video again if the last one only got the caption.
+ */
+async function begin(itemId: string, attempt: number): Promise<Work | null> {
+  const { rows } = await db().query<Work>(
+    `UPDATE items SET status = 'processing', updated_at = now(), blob_path = $3, partial = false,
        analysis = CASE WHEN partial THEN NULL ELSE analysis END,
        research = CASE WHEN partial THEN NULL ELSE research END
-     WHERE id = $1 AND attempt = $2 AND status IN ('received', 'processing')`,
-    [itemId, attempt],
-  );
-  return rowCount === 1 ? "ok" : "stop";
-}
-
-type Work = { sourceUrl: string | null; caption: string | null; analysis: Analysis | null; research: Research | null };
-
-/** Loads the item if this run still owns it, and marks it as alive so the daily job does not call it stuck. */
-async function loadMine(itemId: string, attempt: number): Promise<Work | null> {
-  const { rows } = await db().query<Work>(
-    `UPDATE items SET updated_at = now() WHERE ${MINE} RETURNING source_url AS "sourceUrl", caption, analysis, research`,
-    [itemId, attempt],
+     WHERE id = $1 AND attempt = $2 AND status IN ('received', 'processing') RETURNING ${WORK}`,
+    [itemId, attempt, videoPath(itemId, attempt)],
   );
   return rows[0] ?? null;
 }
 
-async function saveMine(itemId: string, attempt: number, column: "analysis" | "research" | "blob_path", value: string, partial?: boolean): Promise<StageResult> {
+/** Loads the item if this run still owns it, and marks it as alive so the daily job does not call it stuck. */
+async function loadMine(itemId: string, attempt: number): Promise<Work | null> {
+  const { rows } = await db().query<Work>(`UPDATE items SET updated_at = now() WHERE ${MINE} RETURNING ${WORK}`, [itemId, attempt]);
+  return rows[0] ?? null;
+}
+
+async function saveMine(itemId: string, attempt: number, column: "analysis" | "research", value: Analysis | Research, partial?: boolean): Promise<StageResult> {
   const { rowCount } = await db().query(
     `UPDATE items SET ${column} = $3, partial = coalesce($4, partial), updated_at = now() WHERE ${MINE}`,
-    [itemId, attempt, value, partial ?? null],
+    [itemId, attempt, JSON.stringify(value), partial ?? null],
   );
   return rowCount === 1 ? "ok" : "stop";
 }
 
-export async function copyVideo(itemId: string, attempt: number): Promise<StageResult> {
-  const item = await loadMine(itemId, attempt);
+/** Reads the video while a copy is being saved. The copy is only for retries, because Meta's address stops working. */
+export async function readVideo(itemId: string, attempt: number, { first }: Tries): Promise<StageResult> {
+  const item = await begin(itemId, attempt);
   if (!item) return "stop";
   if (item.analysis) return "ok";
   if (!item.sourceUrl) return "video_unavailable";
-  const media = await fetchMedia(item.sourceUrl);
-  if (media.kind === "page") return "video_unavailable";
-  // The path is recorded first, so a crash can never leave a video that nothing points to.
   const path = videoPath(itemId, attempt);
-  if ((await saveMine(itemId, attempt, "blob_path", path)) === "stop") return "stop";
-  await saveVideo(path, media.bytes, media.type);
-  return "ok";
+  const copy = first ? null : await loadVideo(path).catch(() => null);
+  const media = copy ?? (await fetchMedia(item.sourceUrl));
+  if (!media) return "video_unavailable";
+  const saved = copy ? null : saveVideo(path, media).catch(() => console.warn("video_not_saved", { itemId }));
+  try {
+    return await saveMine(itemId, attempt, "analysis", await readMedia(media, item.caption));
+  } finally {
+    await saved;
+  }
 }
 
-export const readProblem = (failure: Failure): ErrorCode => (failure.message.startsWith("blob_") ? "storage_failed" : "reader_failed");
-
-export function copyProblem(failure: Failure): ErrorCode {
+export function readProblem(failure: Failure): ErrorCode {
   if (failure.message === "video_too_large") return "video_too_large";
-  if (failure.message.startsWith("blob_")) return "storage_failed";
-  return failure.message.startsWith("media_") ? "video_unavailable" : "internal";
-}
-
-export async function readVideo(itemId: string, attempt: number): Promise<StageResult> {
-  const item = await loadMine(itemId, attempt);
-  if (!item) return "stop";
-  if (item.analysis) return "ok";
-  const video = await loadVideo(videoPath(itemId, attempt));
-  const analysis = await readMedia(video.bytes, video.type, item.caption);
-  return saveMine(itemId, attempt, "analysis", JSON.stringify(analysis), false);
+  if (failure.message.startsWith("media_")) return "video_unavailable";
+  return failure.message.startsWith("gemini_") ? "reader_failed" : "internal";
 }
 
 /** Used when there is no video to read. `problem` is why, and stays the answer if there is no caption either. */
@@ -122,27 +117,23 @@ export async function readCaptionOnly(itemId: string, attempt: number, problem: 
   if (!item) return "stop";
   if (item.analysis) return "ok";
   if (!item.caption?.trim()) return problem;
-  const analysis = await readCaption(item.caption);
-  return saveMine(itemId, attempt, "analysis", JSON.stringify(analysis), true);
+  return saveMine(itemId, attempt, "analysis", await readCaption(item.caption), true);
 }
 
-export async function research(itemId: string, attempt: number, lastTry: boolean): Promise<StageResult> {
+/** The findings are saved before the explanation is written, so a crash in between does not pay for them twice. */
+export async function research(itemId: string, attempt: number, { last }: Tries): Promise<StageResult> {
   const item = await loadMine(itemId, attempt);
   if (!item?.analysis) return "stop";
-  if (item.research) return "ok";
-  const findings = await findAll(item.analysis, item.caption, lastTry);
-  return saveMine(itemId, attempt, "research", JSON.stringify({ findings, howToUse: null } satisfies Research));
+  let found = item.research;
+  if (!found) {
+    found = { findings: await findAll(item.analysis, item.caption, last), howToUse: null };
+    if ((await saveMine(itemId, attempt, "research", found)) === "stop") return "stop";
+  }
+  const howToUse = await writeHowToUse(found.findings);
+  return howToUse ? saveMine(itemId, attempt, "research", { ...found, howToUse }) : "ok";
 }
 
-export async function explain(itemId: string, attempt: number): Promise<StageResult> {
-  const item = await loadMine(itemId, attempt);
-  if (!item?.research) return "stop";
-  if (item.research.howToUse) return "ok";
-  const howToUse = await writeHowToUse(item.research.findings);
-  return saveMine(itemId, attempt, "research", JSON.stringify({ ...item.research, howToUse } satisfies Research));
-}
-
-/** Postgres refuses a search index over 1 MB. This many characters stay under it in any language. */
+/** Postgres refuses a search index over 1 MB. The worst text we could build at this length makes 0.6 MB. */
 const MAX_SEARCH_CHARS = 100_000;
 
 export function searchText(analysis: Analysis, caption: string | null, found: Research | null): string {
@@ -150,14 +141,14 @@ export function searchText(analysis: Analysis, caption: string | null, found: Re
     ...analysis.mentions.flatMap(({ name, urlSeen }) => [name, urlSeen ?? ""]),
     ...(found?.findings.flatMap((finding) => finding.repos.map((repo) => repo.fullName)) ?? []),
   ];
-  return storable([analysis.title, analysis.summary, ...names, caption ?? "", analysis.onScreenText, analysis.speech].join("\n"), MAX_SEARCH_CHARS);
+  return storable([analysis.title, analysis.summary, ...names, analysis.onScreenText, analysis.speech, caption ?? ""].join("\n"), MAX_SEARCH_CHARS);
 }
 
 /**
  * Gives the item its ending, whatever happened before. A reading makes it ready, a caption alone makes it
  * ready but partial, and only with neither does it fail.
  */
-export async function settle(itemId: string, attempt: number, problem: ErrorCode): Promise<StageResult> {
+async function settle(itemId: string, attempt: number, problem: ErrorCode): Promise<StageResult> {
   return inTransaction(async (client) => {
     const { rows } = await client.query<Work & { status: ItemStatus; partial: boolean }>(
       `SELECT status, partial, caption, analysis, research FROM items WHERE id = $1 AND attempt = $2 FOR UPDATE`, [itemId, attempt]);
@@ -193,8 +184,14 @@ export function replyText(status: ItemStatus, partial: boolean, title: string, e
   return `${partial ? "Saved, but I could only read the caption" : "Saved"}: ${replyTitle(title)}`;
 }
 
+/** Both parts are safe to repeat: an ending is never changed, and a reply is claimed before it is sent. */
+export async function finish(itemId: string, attempt: number, problem: ErrorCode): Promise<StageResult> {
+  await settle(itemId, attempt, problem);
+  return reply(itemId, attempt);
+}
+
 /** The recipient is always the paired owner from our own table, never anything from the reel. */
-export async function reply(itemId: string, attempt: number): Promise<StageResult> {
+async function reply(itemId: string, attempt: number): Promise<StageResult> {
   const { rows } = await db().query<{ status: ItemStatus; partial: boolean; title: string | null; error: ErrorCode | null; owner: string }>(
     `SELECT status, partial, analysis->>'title' AS title, error_code AS error, owner.sender_id AS owner
      FROM items CROSS JOIN owner WHERE id = $1 AND attempt = $2 AND status IN ('ready', 'failed')`, [itemId, attempt]);

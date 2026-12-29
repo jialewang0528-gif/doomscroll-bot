@@ -4,7 +4,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [workflow({ dataDir: ".workflow-data/runs", outDir: ".workflow-data/bundle" })],
   test: {
-    include: ["src/**/*.integration.test.ts", "workflows/**/*.integration.test.ts"],
+    include: ["src/**/*.integration.test.ts", "workflows/**/*.test.ts"],
     globalSetup: ["test/global-db.ts"],
     setupFiles: ["test/setup-db.ts"],
     testTimeout: 60_000,

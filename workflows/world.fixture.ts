@@ -37,7 +37,7 @@ export function createWorld() {
     /** Return a response to replace the normal one, or null. */
     override: (() => null) as Handler,
     /** Called around every effect while the workflow runs. Throwing is a crash at that point. */
-    onEffect: null as null | ((effect: { index: number; when: "before" | "after"; inTransaction: boolean; url: URL | null }) => Promise<void>),
+    onEffect: null as null | ((effect: { index: number; when: "before" | "after"; inTransaction: boolean; url: URL | null; /** The request body or the SQL. */ body: string }) => Promise<void>),
     effects: 0,
   };
 
@@ -80,13 +80,13 @@ export function createWorld() {
     return Response.json({});
   }
 
-  async function effect<T>(url: URL | null, inTransaction: boolean, run: () => Promise<T>): Promise<T> {
+  async function effect<T>(url: URL | null, body: string, inTransaction: boolean, run: () => Promise<T>): Promise<T> {
     const hook = world.onEffect;
     if (!hook) return run();
     const index = world.effects++;
-    await hook({ index, when: "before", inTransaction, url });
+    await hook({ index, when: "before", inTransaction, url, body });
     const result = await run();
-    await hook({ index, when: "after", inTransaction, url });
+    await hook({ index, when: "after", inTransaction, url, body });
     return result;
   }
 
@@ -94,7 +94,7 @@ export function createWorld() {
   globalThis.fetch = (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     world.requests.push(url);
-    return effect(url, false, async () => answer(url, init));
+    return effect(url, typeof init?.body === "string" ? init.body : "", false, async () => answer(url, init));
   };
 
   // The workflow runs from its own bundle, but shares this one copy of pg.
@@ -104,7 +104,7 @@ export function createWorld() {
     const sql = typeof args[0] === "string" ? args[0] : "";
     if (sql === "BEGIN") open.add(this);
     const callback = typeof args.at(-1) === "function" ? (args.pop() as (error: unknown, result?: unknown) => void) : null;
-    const done = effect(null, open.has(this) && sql !== "BEGIN", async () => {
+    const done = effect(null, sql, open.has(this) && sql !== "BEGIN", async () => {
       const result: unknown = await Reflect.apply(realQuery, this, args);
       if (sql === "COMMIT" || sql === "ROLLBACK") open.delete(this);
       return result;
@@ -158,8 +158,8 @@ export async function run(itemId: string, attempt = 1): Promise<void> {
 }
 
 /** Counts the requests and statements of one clean run, so a test can stop at each of them. */
-export async function countEffects(world: World): Promise<number> {
-  const id = await addItem();
+export async function countEffects(world: World, fields?: Parameters<typeof addItem>[0]): Promise<number> {
+  const id = await addItem(fields);
   world.onEffect = async () => {};
   await run(id);
   const total = world.effects;
@@ -174,5 +174,7 @@ export function startOver(world: World): void {
   world.blobs.clear();
 }
 
+/** The statement that decides to send a reply. An unsend before it stops the reply. After it, the reply is on its way. */
+export const decidesReply = (sql: string) => sql.includes("CROSS JOIN owner");
 export const isGemini = (url: URL) => url.hostname === "generativelanguage.googleapis.com";
 export const down = () => new Response("", { status: 503 });

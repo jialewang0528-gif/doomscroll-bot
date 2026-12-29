@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { db } from "../src/db.ts";
-import { addItem, createWorld, down, isGemini, MP4, readItem, resetDatabase, run, VIDEO_URL, type World } from "./world.fixture.ts";
+import { addItem, createWorld, down, isGemini, readItem, resetDatabase, run, VIDEO_URL, type World } from "./world.fixture.ts";
 
 let world: World;
 beforeEach(async () => {
@@ -31,23 +31,38 @@ test("an hour of outage only delays the result, and the item never looks dead me
   expect(ages.slice(0, 9).every((age) => age < 60)).toBe(true);
 });
 
+test("retries use our own copy, so Meta's address may stop working in between", async () => {
+  let readings = 0;
+  world.override = (url) => {
+    if (isGemini(url) && readings++ === 0) return down();
+    return url.href === VIDEO_URL && readings > 0 ? new Response("", { status: 403 }) : null;
+  };
+  const id = await addItem();
+  await run(id);
+  expect(await readItem(id)).toMatchObject({ status: "ready", partial: false });
+});
+
+test("a reel is read even if storage never works", async () => {
+  let readings = 0;
+  world.override = (url) => {
+    if (isGemini(url) && readings++ === 0) return down();
+    return url.hostname === "vercel.com" || url.hostname.includes("blob.") ? down() : null;
+  };
+  const id = await addItem();
+  await run(id);
+  expect(await readItem(id)).toMatchObject({ status: "ready", partial: false });
+  expect(world.messages).toHaveLength(1);
+});
+
 test("whatever never works, the item fails with its own reason and one reply", async () => {
   const deadVideo = `${VIDEO_URL}&dead`;
-  const unreadable = `${VIDEO_URL}&unreadable`;
-  const otherBytes = Buffer.concat([MP4, Buffer.from("unreadable")]);
-  const [noVideo, noStorage, noReader] = [
-    await addItem({ caption: null, sourceUrl: deadVideo }), await addItem({ caption: null }), await addItem({ caption: null, sourceUrl: unreadable }),
-  ];
-  world.override = (url, body) => {
-    if (url.href === deadVideo || url.searchParams.get("pathname")?.includes(noStorage)) return down();
-    if (url.href === unreadable) return new Response(otherBytes, { headers: { "content-type": "video/mp4" } });
-    return isGemini(url) && body.includes(otherBytes.toString("base64")) ? down() : null;
-  };
-  await Promise.all([noVideo, noStorage, noReader].map((id) => run(id)));
+  const noVideo = await addItem({ caption: null, sourceUrl: deadVideo });
+  const noReader = await addItem({ caption: null });
+  world.override = (url) => (url.href === deadVideo || isGemini(url) ? down() : null);
+  await Promise.all([noVideo, noReader].map((id) => run(id)));
   expect(await readItem(noVideo)).toMatchObject({ status: "failed", error_code: "video_unavailable" });
-  expect(await readItem(noStorage)).toMatchObject({ status: "failed", error_code: "storage_failed" });
   expect(await readItem(noReader)).toMatchObject({ status: "failed", error_code: "reader_failed" });
-  expect(world.messages).toHaveLength(3);
+  expect(world.messages).toHaveLength(2);
   for (const { text } of world.messages) expect(text).toMatch(/Send/);
   expect(world.blobs.size).toBe(0);
 });

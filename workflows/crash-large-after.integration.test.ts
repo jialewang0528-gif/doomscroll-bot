@@ -1,3 +1,3 @@
 import { crashSweep } from "./crash-sweep.fixture.ts";
 
-crashSweep("before");
+crashSweep("a large video", "after");
