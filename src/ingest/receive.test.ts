@@ -536,6 +536,19 @@ describe("the daily cap", () => {
     expect(limitReply(new Date("2026-07-01T18:00:00Z"))).toContain("after 9 PM Wednesday");
   });
 
+  test("a waiting reel that is sent again is later read from the newer address", async () => {
+    await reset({ cap: 1 });
+    const { runs, start } = fakeRunner();
+    const signed = (mid: string, id: string, signature: string, at: number) => dm(mid, { attachments: [reel(id, "caption", signature)] }, { at });
+    await deliver(start, signed("m0", "0", "x", T0), signed("m1", "1", "OLD", T0 + 1));
+    await deliver(start, signed("m2", "1", "MIDDLE", T0 + 2), signed("m3", "1", "NEWEST", T0 + 3));
+    const urls = await db().query("SELECT source_url FROM items WHERE content_key = 'media:1'");
+    expect(urls.rows).toEqual([{ source_url: expect.stringContaining("NEWEST") }]);
+    await deliver(start, signed("m1", "1", "OLD", T0 + 1));
+    expect((await db().query("SELECT source_url FROM items WHERE content_key = 'media:1'")).rows).toEqual(urls.rows);
+    expect(runs).toHaveLength(1);
+  });
+
   test("one message over the cap gets one reply, with the same key when redelivered", async () => {
     await reset({ cap: 1 });
     const { runs, start } = fakeRunner();

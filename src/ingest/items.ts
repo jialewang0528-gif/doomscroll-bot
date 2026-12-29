@@ -33,6 +33,7 @@ export async function saveItems(client: pg.PoolClient, items: IncomingItem[]): P
     } else if ((isFresh(item) || isOwed(item)) && stored.title !== null) already.push(item);
   }
   await startNewRound(client, again);
+  await freshenWaiting(client, oldestFirst.filter((item) => isFresh(item) && !again.includes(item) && hasMedia(item) && find(item).status === "received"));
   await client.query(
     `UPDATE item_messages AS copy SET already_saved = true FROM unnest($1::text[], $2::int[]) AS owed (mid, attachment_index)
      WHERE (copy.mid, copy.attachment_index) = (owed.mid, owed.attachment_index)`,
@@ -107,6 +108,14 @@ async function startNewRound(client: pg.PoolClient, items: IncomingItem[]): Prom
        analysis = NULL, research = NULL, partial = false, search_text = '',
        source_url = coalesce(new.source_url, items.source_url), caption = coalesce(new.caption, items.caption)
      FROM ${NEW_ITEMS} WHERE items.content_key = new.content_key`, columnsOf(items));
+}
+
+/** A reel can wait a day for the limit, and media addresses stop working. So a newer copy's address is used. */
+async function freshenWaiting(client: pg.PoolClient, items: IncomingItem[]): Promise<void> {
+  const newest = [...new Map(items.map((item) => [item.contentKey, item])).values()];
+  await client.query(
+    `UPDATE items SET kind = new.kind, source_url = new.source_url, caption = coalesce(new.caption, items.caption)
+     FROM ${NEW_ITEMS} WHERE items.content_key = new.content_key AND items.status = 'received'`, columnsOf(newest));
 }
 
 /** An item sits in time where it was last sent, and falls back when that message is unsent. */

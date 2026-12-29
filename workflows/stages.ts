@@ -119,7 +119,11 @@ export async function research(itemId: string, attempt: number): Promise<void> {
   let saves: Promise<unknown> = Promise.resolve();
   const save = (findings: Finding[]) => {
     const now = { findings: [...findings], howToUse: null };
-    saves = saves.then(() => saveResearch(itemId, attempt, item, now));
+    // Each save holds everything so far, so a later one makes up for one that failed.
+    const next = () => saveResearch(itemId, attempt, item, now);
+    saves = saves.then(next, next);
+    // The failure is thrown below. Until then lookups are still running, and Node ends the server over a failure nobody has seen.
+    saves.catch(() => {});
   };
   const { failure } = await findAll(item.analysis, item.caption, { known: item.research?.findings ?? [], onFound: save });
   await saves;

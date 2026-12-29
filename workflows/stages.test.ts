@@ -1,7 +1,8 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { db } from "../src/db.ts";
 import { Analysis as AnalysisSchema, type Analysis, type ErrorCode } from "../src/types.ts";
 import { FAILED, reasonFor } from "./reasons.ts";
-import { asFailure, replyText, searchText } from "./stages.ts";
+import { asFailure, replyText, research, searchText, tryOnce } from "./stages.ts";
 
 describe("what the owner reads", () => {
   const full = { failed: false, title: "A title", why: null };
@@ -59,4 +60,28 @@ test("a repo is found by its full name even if the reel only said its short name
 test("a word that only appears in the steps can be searched", () => {
   const analysis: Analysis = { title: "t", summary: "s", speech: "", onScreenText: "", steps: ["Open Raycast"], mentions: [] };
   expect(searchText(analysis, null, null)).toContain("Raycast");
+});
+
+test("a finding that cannot be saved while others are still looked up fails the step, not the server", async () => {
+  const unseen: unknown[] = [];
+  const note = (reason: unknown) => unseen.push(reason);
+  process.on("unhandledRejection", note);
+  const analysis = { title: "t", summary: "s", speech: "", onScreenText: "", steps: [], mentions: ["Fast", "Slow"].map((name) => ({ name, kind: "tool", urlSeen: null })) };
+  const query = vi.spyOn(db(), "query").mockImplementation((async (sql: string) => {
+    if (/SET[^;]*research = /.test(sql)) throw new Error("connection reset");
+    return { rows: [{ kind: "ig_reel", sourceUrl: null, caption: null, partial: false, analysis, research: null }], rowCount: 1 };
+  }) as never);
+  vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
+    if (String(init?.body).includes("Slow")) await new Promise((resolve) => setTimeout(resolve, 200));
+    return Response.json({ status: "completed", steps: [{ type: "model_output", content: [{ type: "text", text: "x", annotations: [{ type: "url_citation", url: "https://x.com/" }] }] }] });
+  });
+  try {
+    expect(await tryOnce("research", "id", () => research("id", 1))).toMatchObject({ failed: { code: "database_unreachable" } });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(unseen).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", note);
+    query.mockRestore();
+    vi.unstubAllGlobals();
+  }
 });
