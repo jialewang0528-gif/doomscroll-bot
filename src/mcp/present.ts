@@ -73,6 +73,7 @@ export function compactRow(item: ItemRow) {
   const { analysis, research, unreadable } = readSaved(item);
   return {
     ...trusted(item, unreadable),
+    ...(item.typed === null ? {} : { user_typed_with_it: oneLine(item.typed) }),
     untrusted_reel_content: {
       title: analysis ? oneLine(analysis.title) : null,
       summary: analysis ? oneLine(analysis.summary) : null,

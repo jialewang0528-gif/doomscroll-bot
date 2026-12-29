@@ -5,7 +5,7 @@ import * as z from "zod";
 const Time = z.string().regex(/^2\d{3}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/).refine(isRealTime);
 
 const ListCursor = z.strictObject({ sentAt: Time, id: z.uuid() });
-const SearchCursor = z.strictObject({ sentAt: Time, id: z.uuid(), rank: z.number().min(0), query: z.string() });
+const SearchCursor = z.strictObject({ sentAt: Time, id: z.uuid(), rank: z.number().min(0), anyWord: z.boolean(), query: z.string() });
 export type ListCursor = z.infer<typeof ListCursor>;
 export type SearchCursor = z.infer<typeof SearchCursor>;
 
@@ -31,7 +31,7 @@ export const encodeListCursor = ({ sentAt, id }: ListCursor) => encode({ sentAt,
 export const decodeListCursor = (cursor: string) => decode(ListCursor, cursor);
 
 export const encodeSearchCursor = (row: Omit<SearchCursor, "query">, query: string) =>
-  encode({ sentAt: row.sentAt, id: row.id, rank: row.rank, query: fingerprint(query) });
+  encode({ sentAt: row.sentAt, id: row.id, rank: row.rank, anyWord: row.anyWord, query: fingerprint(query) });
 
 export function decodeSearchCursor(cursor: string, query: string): SearchCursor | undefined {
   const parsed = decode(SearchCursor, cursor);

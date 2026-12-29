@@ -299,10 +299,35 @@ describe("search", () => {
     expect(ids(await search("delta-kit"))).toEqual([matched]);
   });
 
-  test("a name in the title or his message outranks a passing word", async () => {
-    const passing = await seed({ analysis: { speech: "hooks" }, sentAt: "2026-12-28T23:00:00Z" });
-    const title = await seed({ analysis: { title: "Claude hooks" }, sentAt: "2026-12-01T00:00:00Z" });
-    expect(ids(await search("hooks"))).toEqual([title, passing]);
+  test.each<[string, (id: string) => Promise<unknown>]>([
+    ["the title", (id) => seed({ id, sentAt: "2026-12-01T00:00:00Z", analysis: { title: "hooks", speech: "one two" } })],
+    ["a tool name", (id) => seed({ id, sentAt: "2026-12-01T00:00:00Z", analysis: { mentions: [{ name: "hooks", kind: "tool", urlSeen: null }] }, searchText: "one two" })],
+    ["a repo name", (id) => seed({ id, sentAt: "2026-12-01T00:00:00Z", research: { findings: [finding("x", "likely", [repo("a/hooks")])], howToUse: null }, searchText: "one two" })],
+    ["his message", async (id) => { await seed({ id, sentAt: "2026-12-01T00:00:00Z" }); await typed("hooks", "2026-12-01T00:00:00Z"); }],
+  ])("a word in %s outranks one said in passing many times", async (_where, make) => {
+    const passing = await seed({ sentAt: "2026-12-28T23:00:00Z", analysis: { speech: "hooks and hooks and hooks" } });
+    await make(uuid(7));
+    expect(ids(await search("hooks"))).toEqual([uuid(7), passing]);
+  });
+
+  test("when no reel has every word, the closest ones come back and say so", async () => {
+    const both = await seed({ analysis: { speech: "claude hooks" } });
+    const one = await seed({ analysis: { speech: "claude" } });
+    await seed({ analysis: { speech: "cooking" } });
+    const page = await search("claude hooks repo");
+    expect(ids(page)).toEqual([both, one]);
+    expect(page.hint).toBe("No reel has every word. These have some of them, closest first.");
+    expect((await search("claude hooks")).hint).toBeUndefined();
+    expect(await allPages("reels_search", { query: "claude hooks repo", limit: 1 })).toEqual([both, one]);
+    for (const exact of ['"claude repo"', "claude -hooks -claude"]) expect(ids(await search(exact))).toEqual([]);
+  });
+
+  test("one word in the reel and one in his message is a full match, and an excluded word in his message counts", async () => {
+    const id = await seed({ analysis: { speech: "onboarding screens" } });
+    await typed("for my app", "2026-12-28T20:00:10Z");
+    const page = await search("onboarding app");
+    expect([ids(page), page.hint]).toEqual([[id], undefined]);
+    expect(ids(await search("onboarding -app"))).toEqual([]);
   });
 
   test("excluding a word works, including a compound one", async () => {
@@ -319,7 +344,7 @@ describe("search", () => {
     }
     expect(ids(await search("%"))).toEqual([]);
     expect(ids(await search("zebra & | ! ( ) : * <->"))).toEqual([id]);
-    expect((await search("nothinghere")).hint).toContain("fewer or different words");
+    expect((await search("nothinghere")).hint).toBe("Nothing matches. Try other words, or reels_list to look by time.");
   });
 });
 

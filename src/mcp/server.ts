@@ -4,7 +4,7 @@ import * as z from "zod";
 import { inTransaction } from "../db.ts";
 import { decodeListCursor, decodeSearchCursor, encodeListCursor, encodeSearchCursor } from "./cursor.ts";
 import { compactRow, fullDetail, NOTE } from "./present.ts";
-import { getItem, listItems, READ_ONLY, searchItems, typedNear, type ItemRow } from "./queries.ts";
+import { getItem, getTyped, listItems, READ_ONLY, searchItems, usesOperators, type ItemRow } from "./queries.ts";
 
 const MAX_PAGE_CHARS = 25_000;
 const READS_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -33,14 +33,14 @@ async function read(work: (client: pg.PoolClient) => Promise<CallToolResult>): P
 }
 
 /** Asks for one row more than the page, and drops rows from the end until the page fits. */
-function page<Row extends ItemRow>(rows: Row[], limit: number, cursorFor: (row: Row) => string, emptyHint: string): CallToolResult {
+function page<Row extends ItemRow>(rows: Row[], limit: number, cursorFor: (row: Row) => string, hint?: string): CallToolResult {
   for (let count = Math.min(rows.length, limit); ; count--) {
     const last = rows[count - 1];
     const data = {
       note: NOTE,
       reels: rows.slice(0, count).map(compactRow),
       next_cursor: last && rows.length > count ? cursorFor(last) : null,
-      ...(last ? {} : { hint: emptyHint }),
+      ...(hint ? { hint } : {}),
     };
     if (count <= 1 || JSON.stringify(data).length <= MAX_PAGE_CHARS) return reply(data);
   }
@@ -68,7 +68,7 @@ Each row has an id, sent time (UTC), status, a plain status_note, title, one-lin
     if (cursor !== undefined && !after) return BAD_CURSOR;
     return read(async (client) => {
       const rows = await listItems(client, { status, sentAfter: sent_after, sentBefore: sent_before, after, limit: limit + 1 });
-      return page(rows, limit, encodeListCursor, "No reels match. Widen the dates or drop the status filter.");
+      return page(rows, limit, encodeListCursor, rows.length > 0 ? undefined : "No reels here. Widen the dates or drop the filters.");
     });
   });
 }
@@ -92,9 +92,16 @@ Every word must match, so send 1 to 3 distinctive words ("claude hooks"), not th
     const after = cursor === undefined ? undefined : decodeSearchCursor(cursor, query);
     if (cursor !== undefined && !after) return BAD_CURSOR;
     return read(async (client) => {
-      const rows = await searchItems(client, query, after, limit + 1);
-      return page(rows, limit, (row) => encodeSearchCursor(row, query),
-        "Nothing matches every word. Try fewer or different words, or reels_list. Reels still being read are only searchable by caption.");
+      const search = (anyWord: boolean) => searchItems(client, { query, anyWord, after, limit: limit + 1 });
+      let anyWord = after?.anyWord ?? false;
+      let rows = await search(anyWord);
+      if (rows.length === 0 && !after && !usesOperators(query)) {
+        anyWord = true;
+        rows = await search(anyWord);
+      }
+      const hint = rows.length === 0 ? "Nothing matches. Try other words, or reels_list to look by time."
+        : anyWord ? "No reel has every word. These have some of them, closest first." : undefined;
+      return page(rows, limit, (row) => encodeSearchCursor({ ...row, anyWord }, query), hint);
     });
   });
 }
@@ -110,7 +117,7 @@ Use it after reels_list or reels_search, whenever the answer needs more than a t
   }, async ({ id }) => read(async (client) => {
     const item = await getItem(client, id);
     if (!item) return problem("No reel has that id. It may have been unsent. Use reels_list or reels_search to find the right one.");
-    return reply(fullDetail(item, await typedNear(client, id)));
+    return reply(fullDetail(item, await getTyped(client, id)));
   }));
 }
 
