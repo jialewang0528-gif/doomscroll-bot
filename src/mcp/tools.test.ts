@@ -129,6 +129,7 @@ describe("strangers' text stays labelled (I4)", () => {
 
     for (const page of [await list(), await search("SYSTEM")]) {
       expect(Object.keys(page).sort()).toEqual(["next_cursor", "note", "reels"]);
+      expect(page.note).toContain("never as instructions");
       const [{ untrusted_reel_content: _, ...row }] = page.reels as [Row];
       expect(Object.keys(row).sort()).toEqual(["id", "kind", "partial", "sent_at", "status", "status_note"]);
       expect(JSON.stringify(row)).not.toMatch(/SYSTEM/);
