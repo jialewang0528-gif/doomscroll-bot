@@ -61,46 +61,43 @@ async function readVideoStep(itemId: string, attempt: number, tries: number): Pr
   "use step";
   return tryOnce("read", itemId, () => readVideo(itemId, attempt, tries === 0));
 }
-readVideoStep.maxRetries = 0;
 
 async function readCaptionStep(itemId: string, attempt: number): Promise<Outcome<boolean>> {
   "use step";
   return tryOnce("caption", itemId, () => readCaptionOnly(itemId, attempt));
 }
-readCaptionStep.maxRetries = 0;
 
 async function slowStep(itemId: string, attempt: number): Promise<Outcome<void>> {
   "use step";
   return tryOnce("slow_notice", itemId, () => sayItIsSlow(itemId, attempt));
 }
-slowStep.maxRetries = 0;
 
 async function replyStep(itemId: string, attempt: number, why: Why | null): Promise<Outcome<void>> {
   "use step";
   return tryOnce("reply", itemId, () => reply(itemId, attempt, why));
 }
-replyStep.maxRetries = 0;
 
 async function researchStep(itemId: string, attempt: number): Promise<Outcome<void>> {
   "use step";
   return tryOnce("research", itemId, () => research(itemId, attempt));
 }
-researchStep.maxRetries = 0;
 
 async function explainStep(itemId: string, attempt: number): Promise<Outcome<void>> {
   "use step";
   return tryOnce("explain", itemId, () => explain(itemId, attempt));
 }
-explainStep.maxRetries = 0;
 
 async function finishStep(itemId: string, attempt: number, why: Why | null): Promise<Outcome<void>> {
   "use step";
   return tryOnce("finish", itemId, () => finish(itemId, attempt, why));
 }
-finishStep.maxRetries = 0;
 
 async function cleanUpStep(itemId: string, attempt: number): Promise<Outcome<void>> {
   "use step";
   return tryOnce("clean_up", itemId, () => cleanUp(itemId, attempt));
 }
-cleanUpStep.maxRetries = 0;
+
+/** One try each. The SDK's own retries would hide a killed step from the count above. */
+for (const step of [readVideoStep, readCaptionStep, slowStep, replyStep, researchStep, explainStep, finishStep, cleanUpStep]) {
+  Object.assign(step, { maxRetries: 0 });
+}

@@ -62,11 +62,8 @@ async function begin(itemId: string, attempt: number): Promise<Work | null> {
        INSERT INTO replies (reply_key) SELECT 'item:' || id || ':' || $2 FROM mine
        WHERE status = 'received' AND restarted
          AND EXISTS (SELECT 1 FROM replies WHERE reply_key = 'item:' || id || ':' || $2 - 1)
-         AND NOT EXISTS (SELECT 1 FROM replies WHERE reply_key = 'stuck:' || id || ':' || $2 - 1)
-       ON CONFLICT DO NOTHING
      )
      UPDATE items SET status = 'processing', updated_at = now(), blob_path = $3, search_text = '',
-       partial = partial AND NOT (${sentAgain}),
        analysis = CASE WHEN ${sentAgain} THEN NULL ELSE analysis END,
        research = CASE WHEN ${sentAgain} THEN NULL ELSE research END
      FROM mine WHERE items.id = mine.id RETURNING ${WORK}`,
@@ -140,8 +137,7 @@ export async function research(itemId: string, attempt: number): Promise<void> {
     const now = { findings: [...findings], howToUse: null };
     saves = saves.then(() => saveMine(itemId, attempt, "research", now));
   };
-  const { findings, failure } = await findAll(item.analysis, item.caption, { known: item.research?.findings ?? [], onFound: save });
-  save(findings);
+  const { failure } = await findAll(item.analysis, item.caption, { known: item.research?.findings ?? [], onFound: save });
   await saves;
   if (failure) throw failure;
 }

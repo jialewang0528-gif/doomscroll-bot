@@ -50,4 +50,5 @@ test("from share to reply, everything but the model takes a few seconds", async 
   const rest = repliedAt - modelSeconds;
   process.stdout.write(`speed: reply after ${repliedAt.toFixed(1)}s, model ${modelSeconds.toFixed(1)}s, everything else ${rest.toFixed(1)}s, ${count.http} requests, ${count.database} statements\n`);
   expect(rest).toBeLessThan(20);
+  expect(count).toEqual({ http: 4, database: 5 });
 });

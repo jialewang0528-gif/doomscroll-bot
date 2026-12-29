@@ -154,6 +154,13 @@ describe("what he hears, and when", () => {
     expect(speech()).toEqual([]);
   });
 
+  test("a run that died between the reading and the answer still answers", async () => {
+    const id = await addItem();
+    await db().query("UPDATE items SET attempt = 2, analysis = $2 WHERE id = $1", [id, JSON.stringify(READING)]);
+    await run(id, 2);
+    expect(speech()).toEqual(["Saved: Try acme/tool"]);
+  });
+
   test("a run that died after answering from the caption keeps that reading", async () => {
     const id = await addItem();
     await db().query("UPDATE items SET attempt = 2, partial = true, analysis = $2 WHERE id = $1", [id, JSON.stringify({ ...READING, title: "From the caption" })]);
@@ -191,6 +198,14 @@ describe("tries are counted by kind", () => {
     await run(id);
     expect(world.asks.filter((ask) => ask.includes('"type":"video"'))).toHaveLength(3);
     expect(await readItem(id)).toMatchObject({ status: "ready", partial: true });
+  });
+
+  test("a lookup that fails for a moment is made again", async () => {
+    let refused = 0;
+    world.override = (url) => (url.hostname === "api.github.com" && refused++ === 0 ? down() : null);
+    const id = await addItem();
+    await run(id);
+    expect((await readItem(id))!.research!.findings.map(({ match }) => match)).toEqual(["confirmed", "likely"]);
   });
 
   test("a failed GitHub lookup does not repeat the paid searches", async () => {
