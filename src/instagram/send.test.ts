@@ -55,6 +55,7 @@ test.each([
   await sendReply("k", "42", "Private words");
   expect(network).toHaveBeenCalledTimes(1);
   expect(await outcome("k")).toBe(expected);
+  expect(errors.mock.calls).toEqual([[`reply_${expected}`]]);
   for (const secret of [TOKEN, "Private words", "42"]) expect(JSON.stringify(errors.mock.calls)).not.toContain(secret);
 });
 
@@ -63,6 +64,15 @@ test("with no usable token nothing is sent and the reply is marked rejected", as
   await sendReply("k", "42", "Saved");
   expect(network).not.toHaveBeenCalled();
   expect(await outcome("k")).toBe("rejected");
+});
+
+test("a sent reply whose outcome cannot be stored is not an error, and is not sent again", async () => {
+  await db().query(`CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE 'no'; END $$;
+    CREATE TRIGGER refuse BEFORE UPDATE ON replies FOR EACH ROW EXECUTE FUNCTION refuse()`);
+  await sendReply("k", "42", "Saved").finally(() => db().query("DROP FUNCTION refuse CASCADE"));
+  await sendReply("k", "42", "Saved");
+  expect(network).toHaveBeenCalledTimes(1);
+  expect(errors.mock.calls).toEqual([["reply_outcome_not_recorded"]]);
 });
 
 test("text is cut to 1000 bytes with every character whole", async () => {

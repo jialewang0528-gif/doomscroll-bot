@@ -76,6 +76,15 @@ test("twenty identical deliveries at once give one item, one run, no replies", a
   expect(replies.flat()).toEqual([]);
 });
 
+test("a message saved under another key by an older version is still recognised", async () => {
+  const { runs, start } = fakeRunner();
+  await deliver(start, shared("m1"));
+  await db().query("UPDATE items SET content_key = 'old-style'");
+  await deliver(start, shared("m1"));
+  expect(await items()).toHaveLength(1);
+  expect(runs).toHaveLength(1);
+});
+
 test("two messages with the same reels in opposite order do not deadlock", async () => {
   const restore = await slowInserts("items", 0.15);
   const { runs, start } = fakeRunner();
@@ -92,6 +101,7 @@ describe("a crash between commit and start", () => {
   test("before the start: the delivery fails, the item is kept, and redelivery starts it", async () => {
     await expect(deliver(crash, shared("m1"))).rejects.toThrow("receive_incomplete");
     expect(await items()).toMatchObject([{ status: "received", attempt: 1 }]);
+    expect(logs[2]!.mock.calls).toContainEqual(["start_failed", (await items())[0].id]);
     const { runs, start } = fakeRunner();
     await deliver(start, shared("m1"));
     expect(runs).toHaveLength(1);

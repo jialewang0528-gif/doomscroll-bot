@@ -93,7 +93,6 @@ async function unsend(client: pg.PoolClient, mids: string[]): Promise<void> {
 }
 
 async function saveItems(client: pg.PoolClient, items: IncomingItem[]): Promise<Pick<Saved, "runs" | "replies">> {
-  if (items.length === 0) return { runs: [], replies: [] };
   const oldestFirst = items.toSorted((a, b) => a.sentAt.getTime() - b.sentAt.getTime());
   const find = await insertAndFind(client, oldestFirst);
   const replies: Saved["replies"] = [];

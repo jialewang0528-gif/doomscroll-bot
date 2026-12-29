@@ -100,6 +100,7 @@ describe("huge batches", () => {
       CREATE TRIGGER refuse BEFORE INSERT ON items FOR EACH ROW EXECUTE FUNCTION refuse()`);
     expect(await send(...many(1000))).toBe(500);
     expect(await items()).toHaveLength(999);
+    expect(errors.mock.calls).toEqual([["receive_not_saved"]]);
     await db().query("DROP FUNCTION refuse CASCADE");
     expect(await send(...many(1000))).toBe(200);
     expect(await items()).toHaveLength(1000);

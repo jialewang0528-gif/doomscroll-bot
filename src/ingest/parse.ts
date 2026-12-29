@@ -100,7 +100,6 @@ function readPage(url: URL): { contentKey: string; url: string; isReel: boolean 
 }
 
 function assetId(url: URL): string | null {
-  if (url.hostname !== "lookaside.fbsbx.com") return null;
   return /^\d{1,30}(?!\d)/.exec(url.searchParams.get("asset_id") ?? "")?.[0] ?? null;
 }
 
