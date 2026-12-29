@@ -67,9 +67,23 @@ describe("new-secrets", () => {
     await expect(stat(join(dir, KEY_FILE))).rejects.toThrow("ENOENT");
 
     const other = await folder();
-    await writeFile(join(other, KEY_FILE), "my-old-key\n");
+    const key = randomBytes(32).toString("base64url");
+    await writeFile(join(other, KEY_FILE), `${key}\n`, { mode: 0o644 });
     await addMissingSecrets(other);
-    expect((await env(other)).MCP_KEY_SHA256).toBe(createHash("sha256").update("my-old-key").digest("hex"));
+    expect((await env(other)).MCP_KEY_SHA256).toBe(createHash("sha256").update(key).digest("hex"));
+    expect(await mode(join(other, KEY_FILE))).toBe(0o600);
+  });
+
+  test("a key file that holds something else is refused, and a lost one is explained", async () => {
+    const cli = (dir: string) => run(process.execPath, [join(ROOT, "scripts/new-secrets.ts")], { cwd: dir }).then(({ stdout }) => stdout, (error: { stderr: string }) => error.stderr);
+    const dir = await folder();
+    await writeFile(join(dir, KEY_FILE), "half-a-key\n");
+    expect(await cli(dir)).toBe("Stopped: .env.mcp-key.local does not hold a key from this script. Delete it and run this again.\n");
+    await expect(stat(join(dir, ENV_FILE))).rejects.toThrow("ENOENT");
+    await rm(join(dir, KEY_FILE));
+    expect(await cli(dir)).toContain("Next: open .env.mcp-key.local and paste the key into Claude.");
+    await rm(join(dir, KEY_FILE));
+    expect(await cli(dir)).toContain("delete the MCP_KEY_SHA256 line from .env.local and run this again");
   });
 
   test("run from the terminal, it prints names and no secret", async () => {
@@ -82,8 +96,8 @@ describe("new-secrets", () => {
   });
 
   test("git ignores both files, and .env.example lists every setting with no value", async () => {
-    const { stdout } = await run("git", ["check-ignore", ENV_FILE, KEY_FILE], { cwd: ROOT });
-    expect(stdout.trim().split("\n")).toEqual([ENV_FILE, KEY_FILE]);
+    const { stdout } = await run("git", ["check-ignore", ENV_FILE, KEY_FILE, `${ENV_FILE}.tmp`, `${KEY_FILE}.tmp`], { cwd: ROOT });
+    expect(stdout.trim().split("\n")).toHaveLength(4);
     const example = parseEnv(await readFile(join(ROOT, ".env.example"), "utf8"));
     const settings = (await readFile(join(ROOT, "src/config.ts"), "utf8")).match(/^ {2}[A-Z][A-Z0-9_]+(?=:)/gm)!.map((name) => name.trim());
     // Only scripts/migrate.ts reads the direct address, so the app's own settings do not list it.

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { appendFile, chmod, readFile, writeFile } from "node:fs/promises";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
 
@@ -23,14 +23,17 @@ async function readIfPresent(path: string): Promise<string> {
   });
 }
 
-/** The key file is written before its hash is saved, so a crash in between loses nothing. */
+/** Written beside the real file and moved into place, so a crash can never leave half a secret behind. */
+async function replaceFile(path: string, text: string): Promise<void> {
+  await writeFile(`${path}.tmp`, text, { mode: 0o600 });
+  await rename(`${path}.tmp`, path);
+}
+
+/** The key file is saved before its hash, so after a crash in between the next run picks up the same key. */
 async function mcpKeyHash(path: string): Promise<string> {
-  let key = (await readIfPresent(path)).trim();
-  if (!key) {
-    key = random(32);
-    await writeFile(path, `${key}\n`, { mode: 0o600 });
-  }
-  await chmod(path, 0o600);
+  const key = (await readIfPresent(path)).trim() || random(32);
+  if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw new Error(`${KEY_FILE} does not hold a key from this script. Delete it and run this again.`);
+  await replaceFile(path, `${key}\n`);
   return createHash("sha256").update(key).digest("hex");
 }
 
@@ -45,15 +48,22 @@ export async function addMissingSecrets(folder: string): Promise<{ added: string
   if (missing("MCP_KEY_SHA256")) lines.push(["MCP_KEY_SHA256", await mcpKeyHash(join(folder, KEY_FILE))]);
 
   const start = text === "" || text.endsWith("\n") ? "" : "\n";
-  await appendFile(envPath, start + lines.map(([name, value]) => `${name}=${value}\n`).join(""), { mode: 0o600 });
-  await chmod(envPath, 0o600);
+  await replaceFile(envPath, text + start + lines.map(([name, value]) => `${name}=${value}\n`).join(""));
   const added = lines.map(([name]) => name);
   return { added, kept: [...Object.keys(SECRETS), "MCP_KEY_SHA256"].filter((name) => !added.includes(name)) };
 }
 
 if (import.meta.main) {
-  const { added, kept } = await addMissingSecrets(process.cwd());
-  console.log(`Added to ${ENV_FILE}: ${added.join(", ") || "nothing"}`);
-  console.log(`Already set, left alone: ${kept.join(", ") || "none"}`);
-  console.log(`The key to paste into Claude is in ${KEY_FILE}. The other settings are explained in .env.example.`);
+  try {
+    const { added, kept } = await addMissingSecrets(process.cwd());
+    console.log(`Added to ${ENV_FILE}: ${added.join(", ") || "nothing"}`);
+    console.log(`Already set, left alone: ${kept.join(", ") || "none"}`);
+    const key = await readIfPresent(join(process.cwd(), KEY_FILE));
+    console.log(key
+      ? `Next: open ${KEY_FILE} and paste the key into Claude. Then add the other settings listed in .env.example.`
+      : `The key file is gone, and only its hash is saved. To make a new key, delete the MCP_KEY_SHA256 line from ${ENV_FILE} and run this again.`);
+  } catch (error) {
+    console.error(`Stopped: ${error instanceof Error ? error.message : "unknown error"}`);
+    process.exitCode = 1;
+  }
 }
