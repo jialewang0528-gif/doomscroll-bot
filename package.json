@@ -10,7 +10,9 @@
     "dev": "next dev",
     "build": "next build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:workflows": "vitest run --config vitest.integration.config.ts",
+    "check": "tsc --noEmit && npm test && npm run test:workflows"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.6.0",

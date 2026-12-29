@@ -12,7 +12,7 @@ Needs Node 24.
 ```bash
 npm install
 npm test
-npm run typecheck
+npm run check
 ```
 
 Tests start their own temporary Postgres server, so there is nothing else to install.
