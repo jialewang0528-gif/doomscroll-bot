@@ -23,14 +23,29 @@ function pending(all: Migration[], applied: { name: string; checksum: string }[]
   return all.slice(applied.length);
 }
 
+/** The direct address when there is one. A pooler can hand each statement to a different session. */
+export function migrationUrl(env: Record<string, string | undefined>): string {
+  const url = env.DATABASE_URL_UNPOOLED || env.DATABASE_URL;
+  if (!url) throw new Error("Set DATABASE_URL_UNPOOLED (or DATABASE_URL) to the database's address.");
+  return url;
+}
+
+/** Any other encoding counts bytes instead of characters, which breaks search and can cut a letter in half. */
+async function requireUtf8(client: pg.Client): Promise<void> {
+  const { rows } = await client.query<{ server_encoding: string }>("SHOW server_encoding");
+  const encoding = rows[0]?.server_encoding;
+  if (encoding !== "UTF8") throw new Error(`This database uses ${encoding}, not UTF8. Create one with ENCODING 'UTF8' and use its address instead.`);
+}
+
 /** Everything pending runs in one transaction, so a failure leaves the database as it was. */
 export async function migrate(connectionString: string, folder: URL): Promise<string[]> {
   const all = await readMigrations(folder);
   const client = new pg.Client({ connectionString, connectionTimeoutMillis: 10_000 });
   await client.connect();
   try {
+    await requireUtf8(client);
     await client.query("BEGIN");
-    // A transaction lock, not a session one, because it also works through a pooled connection.
+    // A transaction lock, so it is safe even if only the pooled address is set.
     await client.query("SELECT pg_advisory_xact_lock($1)", [LOCK]);
     await client.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
       name text PRIMARY KEY, checksum text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
@@ -50,8 +65,7 @@ export async function migrate(connectionString: string, folder: URL): Promise<st
 
 if (import.meta.main) {
   try {
-    const url = process.env.DATABASE_URL;
-    if (!url) throw new Error("DATABASE_URL is not set");
+    const url = migrationUrl(process.env);
     const ran = await migrate(url, new URL("../migrations/", import.meta.url));
     console.log(ran.length > 0 ? `Applied: ${ran.join(", ")}` : "Nothing to apply");
   } catch (error) {

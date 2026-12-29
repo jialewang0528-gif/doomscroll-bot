@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { parseEnv, promisify } from "node:util";
 import pg from "pg";
 import { describe, expect, inject, onTestFinished, test } from "vitest";
-import { migrate } from "../../scripts/migrate.ts";
+import { migrate, migrationUrl } from "../../scripts/migrate.ts";
 import { addMissingSecrets, ENV_FILE, KEY_FILE } from "../../scripts/new-secrets.ts";
 import { parseConfig } from "../config.ts";
 
@@ -86,13 +86,14 @@ describe("new-secrets", () => {
     expect(stdout.trim().split("\n")).toEqual([ENV_FILE, KEY_FILE]);
     const example = parseEnv(await readFile(join(ROOT, ".env.example"), "utf8"));
     const settings = (await readFile(join(ROOT, "src/config.ts"), "utf8")).match(/^ {2}[A-Z][A-Z0-9_]+(?=:)/gm)!.map((name) => name.trim());
-    expect(Object.keys(example).sort()).toEqual(settings.sort());
+    // Only scripts/migrate.ts reads the direct address, so the app's own settings do not list it.
+    expect(Object.keys(example).sort()).toEqual([...new Set([...settings, "DATABASE_URL_UNPOOLED"])].sort());
     expect(Object.values(example).join("")).toBe("");
   });
 });
 
 describe("migrate", () => {
-  async function emptyDatabase() {
+  async function emptyDatabase(options = "") {
     const name = `m_${randomBytes(6).toString("hex")}`;
     const adminUrl = inject("adminUrl");
     const query = async (url: string, sql: string) => {
@@ -100,7 +101,7 @@ describe("migrate", () => {
       await client.connect();
       return client.query(sql).finally(() => client.end());
     };
-    await query(adminUrl, `CREATE DATABASE ${name}`);
+    await query(adminUrl, `CREATE DATABASE ${name} ${options}`);
     onTestFinished(async () => { await query(adminUrl, `DROP DATABASE ${name} WITH (FORCE)`); });
     const url = adminUrl.replace(/\/postgres$/, `/${name}`);
     return { url, rows: async (sql: string) => (await query(url, sql)).rows };
@@ -121,6 +122,18 @@ describe("migrate", () => {
     expect(await migrate(url, real)).toContain("001_init.sql");
     expect(await migrate(url, real)).toEqual([]);
     expect(await rows("SELECT 1 FROM items")).toEqual([]);
+  });
+
+  test("the direct address is used when it is set", () => {
+    expect(migrationUrl({ DATABASE_URL: "pooled", DATABASE_URL_UNPOOLED: "direct" })).toBe("direct");
+    expect(migrationUrl({ DATABASE_URL: "pooled", DATABASE_URL_UNPOOLED: "" })).toBe("pooled");
+    expect(() => migrationUrl({})).toThrow("Set DATABASE_URL_UNPOOLED");
+  });
+
+  test("a database that is not UTF-8 is refused before anything is created", async () => {
+    const { url, rows } = await emptyDatabase("TEMPLATE template0 ENCODING 'SQL_ASCII' LOCALE_PROVIDER libc LOCALE 'C'");
+    await expect(migrate(url, pathToFileURL(`${ROOT}/migrations/`))).rejects.toThrow("This database uses SQL_ASCII, not UTF8. Create one with ENCODING 'UTF8' and use its address instead.");
+    expect(await rows("SELECT 1 FROM pg_tables WHERE schemaname = 'public'")).toEqual([]);
   });
 
   test("many at once still apply each file exactly once", async () => {
@@ -161,11 +174,11 @@ describe("migrate", () => {
   test("from the terminal, a bad connection string is not printed", async () => {
     const script = join(ROOT, "scripts/migrate.ts");
     for (const url of ["", "postgres://u:hunter2-secret@127.0.0.1:1/x", "postgres://u:hunter2-secret@[bad/x"]) {
-      const failed = await run(process.execPath, [script], { env: { ...process.env, DATABASE_URL: url } }).then(() => null, (error: { stdout: string; stderr: string }) => error);
+      const failed = await run(process.execPath, [script], { env: { ...process.env, DATABASE_URL: url, DATABASE_URL_UNPOOLED: "" } }).then(() => null, (error: { stdout: string; stderr: string }) => error);
       expect(failed?.stderr).toMatch(/^Migration failed: /);
       expect(failed!.stdout + failed!.stderr).not.toContain("hunter2");
     }
     const { url } = await emptyDatabase();
-    expect((await run(process.execPath, [script], { env: { ...process.env, DATABASE_URL: url } })).stdout).toMatch(/^Applied: 001_init.sql/);
+    expect((await run(process.execPath, [script], { env: { ...process.env, DATABASE_URL: "postgres://u:p@127.0.0.1:1/pooled", DATABASE_URL_UNPOOLED: url } })).stdout).toMatch(/^Applied: 001_init.sql/);
   });
 });
