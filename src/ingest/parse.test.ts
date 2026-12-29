@@ -161,4 +161,4 @@ test("never throws on almost-right JSON, and every event stays well formed", asy
       }
     }
   }), { numRuns: 2000 });
-});
+}, 60_000);

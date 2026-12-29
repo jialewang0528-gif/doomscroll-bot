@@ -76,6 +76,33 @@ describe("waiting items", () => {
     expect(runs).toHaveLength(1);
   });
 
+  test("a backlog of 5000 is handled in seconds: the cap starts, the rest keep waiting", async () => {
+    await db().query(`INSERT INTO items (mid, attachment_index, content_key, kind, sent_at, created_at)
+      SELECT 'b' || n, 0, 'media:' || n, 'ig_reel', now(), now() - interval '1 hour' + n * interval '1 ms' FROM generate_series(1, 5000) n`);
+    const { runs, start } = fakeRunner();
+    const began = Date.now();
+    await startWaiting(start);
+    expect(Date.now() - began).toBeLessThan(3000);
+    const oldest = (await items()).toSorted((a, b) => a.created_at - b.created_at).slice(0, 50).map((item) => `${item.id}:1`);
+    expect(runs.toSorted()).toEqual(oldest.toSorted());
+  });
+
+  test("a job killed halfway goes on the next day, starting only what is missing and charging nothing twice", async () => {
+    await reset({ cap: 60 });
+    for (let n = 1; n <= 70; n++) await deliver(async () => { throw new Error("crash"); }, share(n)).catch(() => {});
+    await db().query("DELETE FROM settings");
+    const { runs, start } = fakeRunner();
+    // The first group of 50 is started and one of them never answers, so the job is cut off there.
+    let calls = 0;
+    void startWaiting((id, attempt) => (++calls === 7 ? new Promise(() => {}) : start(id, attempt)));
+    await vi.waitFor(() => expect(runs).toHaveLength(49));
+    await startWaiting(start);
+    expect(runs).toHaveLength(60);
+    await nextDay();
+    await startWaiting(start);
+    expect(runs).toHaveLength(70);
+  });
+
   test("old cap records are cleaned up", async () => {
     await deliver(fakeRunner().start, share(1));
     await db().query("UPDATE settings SET expires_at = now() - interval '1 hour'; UPDATE items SET status = 'ready'");
@@ -112,7 +139,8 @@ describe("stuck items", () => {
     await db().query("UPDATE items SET status = 'processing', attempt = 3");
     await age(7);
     const [item] = await items();
-    expect(await restartStuck()).toMatchObject([{ key: `stuck:${item.id}:3`, to: OWNER }]);
+    expect(await restartStuck()).toEqual([
+      { key: `stuck:${item.id}:3`, to: OWNER, text: "I couldn't finish reading A caption. Send it again to retry." }]);
     expect(await items()).toMatchObject([{ status: "failed", error_code: "internal", attempt: 3 }]);
     expect(await restartStuck()).toEqual([]);
   });
@@ -157,6 +185,19 @@ describe("the daily route", () => {
     const response = await run();
     expect([response.status, await response.json()]).toEqual([200, { failed: [] }]);
     expect(mocks.startProcessing.mock.calls).toEqual([[(await items())[0].id, 2]]);
+  });
+
+  test("a job that hangs is cut off, so all four fit in the platform's five minutes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    mocks.checkToken.mockReturnValue(new Promise(() => {}));
+    mocks.list.mockReturnValue(new Promise(() => {}));
+    const answer = run();
+    // A quarter of the five minutes, for each of the two that hang.
+    await vi.advanceTimersByTimeAsync(74_000);
+    while (mocks.list.mock.calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(74_000);
+    expect(await (await answer).json()).toEqual({ failed: ["check_token", "delete_videos"] });
+    vi.useRealTimers();
   });
 
   test("each job failing still lets the others run, is reported, and leaks nothing", async () => {

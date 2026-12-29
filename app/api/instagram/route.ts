@@ -49,9 +49,9 @@ async function handle(request: Request): Promise<number> {
   }
   const events = parseEvents(json, config().IG_ACCOUNT_ID);
   if (events.length === 0) console.warn("webhook_nothing_for_us");
-  const replies = await receive(events, startProcessing);
-  after(() => sendAll(replies));
-  return 200;
+  const { replies, complete } = await receive(events, startProcessing);
+  if (replies.length > 0) after(() => sendAll(replies));
+  return complete ? 200 : 500;
 }
 
 async function sendAll(replies: Reply[]): Promise<void> {

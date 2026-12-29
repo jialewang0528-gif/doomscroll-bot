@@ -2,7 +2,7 @@ import { config } from "../config.ts";
 import { db } from "../db.ts";
 import { parseEvents } from "./parse.ts";
 import { ACCOUNT, delivery, OWNER } from "./payloads.fixture.ts";
-import { receive } from "./receive.ts";
+import { receive, type Reply, type StartRun } from "./receive.ts";
 
 const TABLES = ["owner", "messages", "deleted_mids", "items", "replies", "settings"];
 
@@ -29,8 +29,12 @@ export async function everyRow() {
 
 export const items = async () => (await db().query("SELECT * FROM items ORDER BY created_at, content_key")).rows;
 
-export const deliver = (start: (itemId: string, attempt: number) => Promise<void>, ...messaging: unknown[]) =>
-  receive(parseEvents(delivery(...messaging), ACCOUNT), start);
+/** Like the route: replies when everything is saved and started, an error when Meta has to deliver again. */
+export async function deliver(start: StartRun, ...messaging: unknown[]): Promise<Reply[]> {
+  const { replies, complete } = await receive(parseEvents(delivery(...messaging), ACCOUNT), start);
+  if (!complete) throw new Error("receive_incomplete");
+  return replies;
+}
 
 /** Makes every insert into a table slow, so another transaction reliably lands in the middle of it. */
 export async function slowInserts(table: string, seconds: number) {

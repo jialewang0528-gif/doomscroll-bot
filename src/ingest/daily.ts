@@ -1,8 +1,9 @@
 import { list } from "@vercel/blob";
-import { db, inTransaction } from "../db.ts";
-import { admitRun } from "./cap.ts";
-import { within } from "./deadline.ts";
-import { ownerId, type Reply, type Run, type StartRun } from "./receive.ts";
+import { replyTitle } from "../analyze/text.ts";
+import { db } from "../db.ts";
+import { admitRuns, type Run } from "./cap.ts";
+import { changeInbox } from "./inbox.ts";
+import { ownerId, startAll, type Reply, type StartRun } from "./receive.ts";
 
 const MAX_ATTEMPTS = 3;
 const VIDEO_GRACE_MS = 60 * 60 * 1000;
@@ -14,15 +15,15 @@ const VIDEO_GRACE_MS = 60 * 60 * 1000;
  */
 export async function restartStuck(): Promise<Reply[]> {
   const stuck = "status = 'processing' AND updated_at < now() - interval '6 hours'";
-  const failed = await db().query<{ id: string; attempt: number }>(
+  const failed = await db().query<{ id: string; attempt: number; caption: string | null }>(
     `UPDATE items SET status = 'failed', error_code = 'internal', updated_at = now()
-     WHERE ${stuck} AND attempt >= $1 RETURNING id, attempt`, [MAX_ATTEMPTS]);
+     WHERE ${stuck} AND attempt >= $1 RETURNING id, attempt, caption`, [MAX_ATTEMPTS]);
   await db().query(
     `UPDATE items SET status = 'received', attempt = attempt + 1, updated_at = now() WHERE ${stuck} AND attempt < $1`, [MAX_ATTEMPTS]);
   const to = await ownerId();
   if (!to) return [];
-  return failed.rows.map(({ id, attempt }) => (
-    { key: `stuck:${id}:${attempt}`, to, text: "I couldn't finish one of your reels. Send it again to retry." }));
+  return failed.rows.map(({ id, attempt, caption }) => (
+    { key: `stuck:${id}:${attempt}`, to, text: `I couldn't finish reading ${replyTitle(caption ?? "")}. Send it again to retry.` }));
 }
 
 /**
@@ -30,19 +31,13 @@ export async function restartStuck(): Promise<Reply[]> {
  * was never confirmed. That is safe for any of them, because starting an attempt that already exists does nothing.
  */
 export async function startWaiting(start: StartRun): Promise<void> {
-  await db().query("DELETE FROM settings WHERE starts_with(key, 'run:') AND expires_at < now()");
-  const { rows } = await db().query<Run>(
-    `SELECT id AS "itemId", attempt FROM items WHERE status = 'received' ORDER BY created_at, id`);
-  let failures = 0;
-  for (const { itemId, attempt } of rows) {
-    try {
-      if (await inTransaction((client) => admitRun(client, itemId, attempt))) await within(10_000, start(itemId, attempt));
-    } catch {
-      failures++;
-      console.error("start_failed", itemId);
-    }
-  }
-  if (failures > 0) throw new Error("start_waiting_incomplete");
+  const runs = await changeInbox(async (client) => {
+    await client.query("DELETE FROM settings WHERE starts_with(key, 'run:') AND expires_at < now()");
+    const { rows } = await client.query<Run>(
+      `SELECT id AS "itemId", attempt FROM items WHERE status = 'received' ORDER BY created_at, id`);
+    return admitRuns(client, rows);
+  });
+  if (!(await startAll(runs, start))) throw new Error("start_waiting_incomplete");
 }
 
 /**

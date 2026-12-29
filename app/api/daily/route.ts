@@ -1,4 +1,5 @@
 import { config } from "../../../src/config.ts";
+import { within } from "../../../src/ingest/deadline.ts";
 import { deleteOrphanVideos, restartStuck, startWaiting } from "../../../src/ingest/daily.ts";
 import { sameSecret } from "../../../src/ingest/signature.ts";
 import { sendReply } from "../../../src/instagram/send.ts";
@@ -7,6 +8,8 @@ import { deleteVideo } from "../../../src/media/store.ts";
 import { startProcessing } from "../../../src/start.ts";
 
 export const maxDuration = 300;
+/** Four jobs fit in the limit even if each one is cut off. Every job can stop anywhere and go on tomorrow. */
+const JOB_MS = 60_000;
 
 /** In order: a stuck item has to be put back before the waiting ones are started. */
 const JOBS: Record<string, () => Promise<void>> = {
@@ -25,7 +28,7 @@ export async function GET(request: Request): Promise<Response> {
   const failed: string[] = [];
   for (const [name, job] of Object.entries(JOBS)) {
     try {
-      await job();
+      await within(JOB_MS, job());
     } catch (error) {
       failed.push(name);
       console.error(`daily_${name}_failed`, codeOf(error));

@@ -1,49 +1,44 @@
 import type pg from "pg";
+import { replyTitle } from "../analyze/text.ts";
 import { config } from "../config.ts";
-import { db, inTransaction } from "../db.ts";
+import { db } from "../db.ts";
 import type { IncomingEvent, IncomingItem, ItemStatus } from "../types.ts";
-import { admitRun } from "./cap.ts";
+import { admitRuns, type Run } from "./cap.ts";
+import { within } from "./deadline.ts";
+import { changeInbox } from "./inbox.ts";
 import { sameSecret } from "./signature.ts";
 
 export type Reply = { key: string; to: string; text: string };
-export type Run = { itemId: string; attempt: number };
 export type StartRun = (itemId: string, attempt: number) => Promise<void>;
 
-type MessageEvent = Exclude<IncomingEvent, { type: "deleted" }>;
+/** `complete` means every event is saved and started. Anything less has to be delivered again. */
+export type Received = { replies: Reply[]; complete: boolean };
+
+type Saved = { runs: Run[]; replies: Omit<Reply, "to">[]; complete: boolean };
 type StoredItem = {
-  id: string; mid: string; sent_at: Date; status: ItemStatus; attempt: number; title: string | null; caption: string | null;
+  id: string; mid: string; attachment_index: number; content_key: string; sent_at: Date;
+  status: ItemStatus; attempt: number; partial: boolean; title: string | null; caption: string | null;
 };
 
-/**
- * Handles every event in order and resolves only when all of them are saved and started.
- * One bad event does not stop the rest, but it does fail the delivery, so Meta sends it again.
- * Replies are returned, not sent: they are safe to work out again and must never delay the answer to Meta.
- */
-export async function receive(events: IncomingEvent[], start: StartRun): Promise<Reply[]> {
-  const replies: Reply[] = [];
-  let incomplete = false;
-  for (const event of events) {
-    try {
-      replies.push(...(await receiveOne(event, start)));
-    } catch {
-      incomplete = true;
-      console.error("receive_event_failed");
-    }
-  }
-  if (incomplete) throw new Error("receive_incomplete");
-  return replies;
-}
+const STARTS_AT_ONCE = 50;
+const SPLIT_FOR_MS = 2500;
 
-async function receiveOne(event: IncomingEvent, start: StartRun): Promise<Reply[]> {
-  if (event.type === "text" && sameSecret(event.text, config().PAIRING_CODE)) return pair(event.senderId);
-  if (event.senderId !== (await ownerId())) return [];
-  if (event.type === "deleted") {
-    await unsend(event.mid);
-    return [];
+/**
+ * Replies are returned, not sent, because they must never delay the answer to Meta. They are returned even when
+ * something else in the delivery failed: each has its own key, so the redelivery cannot send it twice.
+ */
+export async function receive(events: IncomingEvent[], start: StartRun): Promise<Received> {
+  const codes = events.filter((event) => event.type === "text" && sameSecret(event.text, config().PAIRING_CODE));
+  if (codes[0]) await db().query("INSERT INTO owner (sender_id) VALUES ($1) ON CONFLICT DO NOTHING", [codes[0].senderId]);
+  const owner = await ownerId();
+  // The code itself is never stored, even when the owner repeats it.
+  const mine = events.filter((event) => event.senderId === owner && !codes.includes(event));
+  const saved = await saveOrSplit(mine, Date.now() + SPLIT_FOR_MS);
+  const started = await startAll(saved.runs, start);
+  if (codes.some((event) => event.senderId === owner)) {
+    saved.replies.push({ key: "paired", text: "Paired. Share a reel with me and I'll read it for Claude." });
   }
-  const { runs, replies } = await save(event);
-  await startAll(runs, start);
-  return replies;
+  return { replies: owner ? saved.replies.map((reply) => ({ ...reply, to: owner })) : [], complete: saved.complete && started };
 }
 
 export async function ownerId(): Promise<string | null> {
@@ -51,95 +46,115 @@ export async function ownerId(): Promise<string | null> {
   return rows[0]?.sender_id ?? null;
 }
 
-/** The single-row table decides the winner. The code itself is never stored, even when the owner repeats it. */
-async function pair(senderId: string): Promise<Reply[]> {
-  await db().query("INSERT INTO owner (sender_id) VALUES ($1) ON CONFLICT DO NOTHING", [senderId]);
-  if (senderId !== (await ownerId())) return [];
-  return [{ key: "paired", to: senderId, text: "Paired. Share a reel with me and I'll read it for Claude." }];
+/** Everything in one go. If that fails, halves are tried, so one event that cannot be saved does not hold up the rest. */
+async function saveOrSplit(events: IncomingEvent[], until: number): Promise<Saved> {
+  if (events.length === 0) return { runs: [], replies: [], complete: true };
+  try {
+    return await changeInbox((client) => save(client, events));
+  } catch {
+    if (events.length === 1 || Date.now() > until) {
+      console.error("receive_not_saved");
+      return { runs: [], replies: [], complete: false };
+    }
+    const half = Math.ceil(events.length / 2);
+    const first = await saveOrSplit(events.slice(0, half), until);
+    const second = await saveOrSplit(events.slice(half), until);
+    return {
+      runs: [...first.runs, ...second.runs], replies: [...first.replies, ...second.replies],
+      complete: first.complete && second.complete,
+    };
+  }
 }
 
-/**
- * Saving and unsending the same message take the same lock, so one always sees what the other committed.
- * A plain check would miss an unsend that commits between the check and the insert.
- */
-async function lockMessage(client: pg.PoolClient, mid: string): Promise<void> {
-  // A frozen server must not keep holding locks that later deliveries need.
-  await client.query(`SELECT set_config('lock_timeout', '3s', true), set_config('statement_timeout', '3s', true),
-    set_config('idle_in_transaction_session_timeout', '5s', true)`);
-  await client.query("SELECT pg_advisory_xact_lock(hashtextextended('mid:' || $1, 0))", [mid]);
+/** Unsends go first and are remembered, so they win whatever order Meta delivers in. */
+async function save(client: pg.PoolClient, events: IncomingEvent[]): Promise<Saved> {
+  await unsend(client, events.filter((event) => event.type === "deleted").map((event) => event.mid));
+  const gone = await client.query<{ mid: string }>("SELECT mid FROM deleted_mids WHERE mid = ANY($1)", [events.map((event) => event.mid)]);
+  const unsent = new Set(gone.rows.map((row) => row.mid));
+  const kept = events.filter((event) => event.type !== "deleted").filter((event) => !unsent.has(event.mid));
+
+  const typed = kept.filter((event) => event.text !== null);
+  await client.query(
+    `INSERT INTO messages (mid, text, sent_at) SELECT * FROM unnest($1::text[], $2::text[], $3::timestamptz[]) ON CONFLICT DO NOTHING`,
+    [typed.map((event) => event.mid), typed.map((event) => event.text), typed.map((event) => event.sentAt)]);
+
+  const shared = kept.filter((event) => event.type === "items");
+  const saved = await saveItems(client, shared.flatMap((event) => event.items));
+  const unreadable = shared.filter((event) => event.items.length === 0).map((event) => (
+    { key: `unreadable:${event.mid}`, text: "I can't read that kind of message. Share a reel or post, or send its link." }));
+  return { runs: saved.runs, replies: [...unreadable, ...saved.replies], complete: true };
 }
 
 /** Any stored video becomes unreferenced here, which is what makes the daily job delete it. */
-async function unsend(mid: string): Promise<void> {
-  await inTransaction(async (client) => {
-    await lockMessage(client, mid);
-    await client.query("INSERT INTO deleted_mids (mid) VALUES ($1) ON CONFLICT DO NOTHING", [mid]);
-    await client.query("DELETE FROM items WHERE mid = $1", [mid]);
-    await client.query("DELETE FROM messages WHERE mid = $1", [mid]);
-  });
+async function unsend(client: pg.PoolClient, mids: string[]): Promise<void> {
+  await client.query("INSERT INTO deleted_mids (mid) SELECT unnest($1::text[]) ON CONFLICT DO NOTHING", [mids]);
+  await client.query("DELETE FROM items WHERE mid = ANY($1)", [mids]);
+  await client.query("DELETE FROM messages WHERE mid = ANY($1)", [mids]);
 }
 
-async function save(event: MessageEvent): Promise<{ runs: Run[]; replies: Reply[] }> {
-  return inTransaction(async (client) => {
-    await lockMessage(client, event.mid);
-    const unsent = await client.query("SELECT 1 FROM deleted_mids WHERE mid = $1", [event.mid]);
-    if (unsent.rowCount) return { runs: [], replies: [] };
-    if (event.text) {
-      await client.query("INSERT INTO messages (mid, text, sent_at) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-        [event.mid, event.text, event.sentAt]);
+async function saveItems(client: pg.PoolClient, items: IncomingItem[]): Promise<Pick<Saved, "runs" | "replies">> {
+  if (items.length === 0) return { runs: [], replies: [] };
+  const oldestFirst = items.toSorted((a, b) => a.sentAt.getTime() - b.sentAt.getTime());
+  const find = await insertAndFind(client, oldestFirst);
+  const replies: Saved["replies"] = [];
+  const retries: IncomingItem[] = [];
+  for (const item of oldestFirst) {
+    const stored = find(item);
+    if (!isSentAgain(item, stored)) continue;
+    if (stored.status === "failed" || (stored.status === "ready" && stored.partial && hasMedia(item))) {
+      retries.push(item);
+      Object.assign(stored, { status: "received", attempt: stored.attempt + 1, mid: item.mid, sent_at: item.sentAt });
+    } else if (stored.status === "ready") {
+      replies.push({ key: `already:${item.mid}:${stored.id}`, text: alreadySaved(stored) });
     }
-    return event.type === "items" ? saveItems(client, event.senderId, event.mid, event.items) : { runs: [], replies: [] };
-  });
-}
+  }
+  await retry(client, retries);
 
-async function saveItems(client: pg.PoolClient, to: string, mid: string, items: IncomingItem[]) {
-  const runs: Run[] = [];
-  const replies: Reply[] = [];
-  if (items.length === 0) {
-    replies.push({ key: `unreadable:${mid}`, to, text: "I can't read that kind of message. Share a reel or post, or send its link." });
-  }
-  const waiting: Run[] = [];
-  // One fixed order, so two messages with the same reels cannot deadlock.
-  for (const item of items.toSorted((a, b) => (a.contentKey < b.contentKey ? -1 : 1))) {
-    const stored = await saveItem(client, item);
-    if (stored.status === "received") waiting.push({ itemId: stored.id, attempt: stored.attempt });
-    if (stored.status === "ready" && isSentAgain(item, stored)) {
-      replies.push({ key: `already:${mid}:${stored.id}`, to, text: `Already saved: ${titleOf(stored)}` });
-    }
-  }
-  for (const run of waiting) {
-    if (await admitRun(client, run.itemId, run.attempt)) runs.push(run);
-  }
-  if (runs.length < waiting.length) {
-    replies.push({ key: `queued:${mid}`, to, text: "Saved. Today's limit is used up, so I'll read it tomorrow." });
+  const waiting = new Map(oldestFirst.map(find).filter((stored) => stored.status === "received").map((stored) => [stored.id, stored]));
+  const runs = await admitRuns(client, [...waiting.values()].map(({ id, attempt }) => ({ itemId: id, attempt })));
+  for (const run of runs) waiting.delete(run.itemId);
+  const queued = new Set(oldestFirst.filter((item) => waiting.has(find(item).id)).map((item) => item.mid));
+  for (const mid of queued) {
+    replies.push({ key: `queued:${mid}`, text: "Saved, but I've hit today's limit. I'll read it when the limit resets, so no need to resend." });
   }
   return { runs, replies };
 }
 
-/** Returns the item as it now stands: new, already there, or put back to `received` because it had failed. */
-async function saveItem(client: pg.PoolClient, item: IncomingItem): Promise<StoredItem> {
-  const columns = "id, mid, sent_at, status, attempt, caption, analysis->>'title' AS title";
-  const values = [item.mid, item.attachmentIndex, item.contentKey, item.kind, item.sourceUrl, item.caption, item.sentAt];
-  const inserted = await client.query<StoredItem>(
+const NEW_ITEMS = "unnest($1::text[], $2::int[], $3::text[], $4::text[], $5::text[], $6::text[], $7::timestamptz[])";
+
+function columnsOf(items: IncomingItem[]) {
+  return [
+    items.map((item) => item.mid), items.map((item) => item.attachmentIndex), items.map((item) => item.contentKey), items.map((item) => item.kind),
+    items.map((item) => item.sourceUrl), items.map((item) => item.caption), items.map((item) => item.sentAt),
+  ];
+}
+
+/** Saves what is new and returns a way to look up the row each item now belongs to. */
+async function insertAndFind(client: pg.PoolClient, items: IncomingItem[]): Promise<(item: IncomingItem) => StoredItem> {
+  await client.query(
     `INSERT INTO items (mid, attachment_index, content_key, kind, source_url, caption, sent_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING RETURNING ${columns}`, values);
-  if (inserted.rows[0]) return inserted.rows[0];
+     SELECT * FROM ${NEW_ITEMS} ON CONFLICT DO NOTHING`, columnsOf(items));
+  // Locked, so a run cannot finish between this look and the retry below.
+  const { rows } = await client.query<StoredItem>(
+    `SELECT id, mid, attachment_index, content_key, sent_at, status, attempt, partial, caption, analysis->>'title' AS title
+     FROM items WHERE content_key = ANY($1) OR mid = ANY($2) FOR UPDATE`,
+    [items.map((item) => item.contentKey), items.map((item) => item.mid)]);
+  return (item) => {
+    const stored = rows.find((row) => row.content_key === item.contentKey)
+      ?? rows.find((row) => row.mid === item.mid && row.attachment_index === item.attachmentIndex);
+    if (!stored) throw new Error("item_vanished");
+    return stored;
+  };
+}
 
-  const existing = await client.query<StoredItem>(
-    `SELECT ${columns} FROM items WHERE content_key = $1 OR (mid = $2 AND attachment_index = $3)
-     ORDER BY content_key = $1 DESC LIMIT 1 FOR UPDATE`, [item.contentKey, item.mid, item.attachmentIndex]);
-  const stored = existing.rows[0];
-  // It was unsent a moment ago. Failing makes Meta deliver this one again, and then it is saved as new.
-  if (!stored) throw new Error("item_vanished");
-  if (stored.status !== "failed" || !isSentAgain(item, stored)) return stored;
-
-  // The new message takes the item over: its media address is fresh, and unsending the old one must not delete it.
-  const retried = await client.query<StoredItem>(
-    `UPDATE items SET status = 'received', attempt = attempt + 1, error_code = NULL, updated_at = now(),
-       mid = $1, attachment_index = $2, kind = $4, source_url = coalesce($5, source_url), caption = coalesce($6, caption), sent_at = $7
-     WHERE content_key = $3 RETURNING ${columns}`, values);
-  if (!retried.rows[0]) throw new Error("item_vanished");
-  return retried.rows[0];
+/** The new message takes the item over: its media address is fresh, and unsending the old one must not delete it. */
+async function retry(client: pg.PoolClient, items: IncomingItem[]): Promise<void> {
+  await client.query(
+    `UPDATE items SET status = 'received', attempt = attempt + 1, error_code = NULL, updated_at = now(), mid = new.mid,
+       attachment_index = new.attachment_index, kind = new.kind, source_url = coalesce(new.source_url, items.source_url),
+       caption = coalesce(new.caption, items.caption), sent_at = new.sent_at
+     FROM ${NEW_ITEMS} AS new (mid, attachment_index, content_key, kind, source_url, caption, sent_at)
+     WHERE items.content_key = new.content_key`, columnsOf(items));
 }
 
 /** A newer message with the same reel. An equal or older one is only a late redelivery and changes nothing. */
@@ -147,14 +162,28 @@ function isSentAgain(item: IncomingItem, stored: StoredItem): boolean {
   return item.mid !== stored.mid && item.sentAt > stored.sent_at;
 }
 
-function titleOf(stored: StoredItem): string {
-  const title = (stored.title ?? stored.caption ?? "").replace(/\s+/g, " ").trim();
-  return title ? title.slice(0, 120) : "that one";
+/** An `ig:` key means all we got is a page on instagram.com, which is never fetched, so trying again cannot help. */
+function hasMedia(item: IncomingItem): boolean {
+  return item.sourceUrl !== null && !item.contentKey.startsWith("ig:");
 }
 
-async function startAll(runs: Run[], start: StartRun): Promise<void> {
-  const results = await Promise.allSettled(runs.map(({ itemId, attempt }) => start(itemId, attempt)));
-  const failed = runs.filter((_, index) => results[index]?.status === "rejected");
-  for (const run of failed) console.error("start_failed", run.itemId);
-  if (failed.length > 0) throw new Error("start_failed");
+function alreadySaved(stored: StoredItem): string {
+  const title = replyTitle(stored.title ?? stored.caption ?? "");
+  return stored.partial
+    ? `Already saved, but only from its caption: ${title}. Send a screen recording for the rest.`
+    : `Already saved: ${title}. Ask Claude about it.`;
+}
+
+/** Tries every run, whatever happens to the others. Repeating a start is safe, so an unclear one counts as failed. */
+export async function startAll(runs: Run[], start: StartRun): Promise<boolean> {
+  let allStarted = true;
+  for (let from = 0; from < runs.length; from += STARTS_AT_ONCE) {
+    await Promise.all(runs.slice(from, from + STARTS_AT_ONCE).map(async ({ itemId, attempt }) => {
+      await within(10_000, start(itemId, attempt)).catch(() => {
+        allStarted = false;
+        console.error("start_failed", itemId);
+      });
+    }));
+  }
+  return allStarted;
 }

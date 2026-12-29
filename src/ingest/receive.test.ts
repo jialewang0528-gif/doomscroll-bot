@@ -155,7 +155,7 @@ describe("the same reel again", () => {
     await finish("ready");
     const again = await deliver(start, shared("m2", "1", T0 + 1000));
     const [item] = await items();
-    expect(again).toEqual([{ key: `already:m2:${item.id}`, to: OWNER, text: "Already saved: Cool repo" }]);
+    expect(again).toEqual([{ key: `already:m2:${item.id}`, to: OWNER, text: "Already saved: Cool repo. Ask Claude about it." }]);
     expect(await deliver(start, shared("m2", "1", T0 + 1000))).toEqual(again);
     expect(runs).toHaveLength(1);
   });
@@ -190,6 +190,26 @@ describe("the same reel again", () => {
     await deliver(start, shared("m1"));
     expect(runs).toHaveLength(2);
     expect(await items()).toMatchObject([{ status: "failed", attempt: 2 }]);
+  });
+
+  test("read from its caption only: a fresh media address gets a full read, a page link does not", async () => {
+    const { runs, start } = fakeRunner();
+    const link = (mid: string, at: number) => dm(mid, { text: "https://www.instagram.com/reel/ABCDEFG/" }, { at });
+    await deliver(start, shared("m1"), link("l1", T0));
+    await db().query("UPDATE items SET status = 'ready', partial = true, analysis = '{\"title\":\"Half\"}'");
+    expect(await deliver(start, shared("m2", "1", T0 + 1), link("l2", T0 + 1))).toMatchObject([
+      { text: "Already saved, but only from its caption: Half. Send a screen recording for the rest." }]);
+    expect(runs).toHaveLength(3);
+    const byMid = Object.fromEntries((await items()).map(({ mid, status, attempt }) => [mid, `${status} ${attempt}`]));
+    expect(byMid).toEqual({ l1: "ready 1", m2: "received 2" });
+  });
+
+  test("a stranger's caption cannot put a link, a mention, or half an emoji into a reply", async () => {
+    const caption = `Win at https://evil.example or evil.com @scam ${"🎬".repeat(100)}`;
+    await deliver(fakeRunner().start, dm("m1", { attachments: [reel("1", caption)] }));
+    await db().query("UPDATE items SET status = 'ready'");
+    const [reply] = await deliver(fakeRunner().start, shared("m2", "1", T0 + 1));
+    expect(reply!.text).toMatch(/^Already saved: Win at or 🎬+…\. Ask Claude about it\.$/u);
   });
 
   test("failed then sent again: unsending the first copy keeps the new one", async () => {
@@ -257,7 +277,7 @@ describe("unsend", () => {
     const { runs, start } = fakeRunner();
     await deliver(start, shared("m1"), unsent("m1"), shared("m2", "1", T0 + 1000));
     expect(await items()).toMatchObject([{ mid: "m2", attempt: 1 }]);
-    expect(runs).toHaveLength(2);
+    expect(runs).toHaveLength(1);
   });
 });
 
@@ -304,7 +324,8 @@ describe("the daily cap", () => {
     const { runs, start } = fakeRunner();
     await deliver(start, shared("m1"));
     await finish("failed");
-    await deliver(start, shared("m2", "1", T0 + 1), unsent("m2"));
+    await deliver(start, shared("m2", "1", T0 + 1));
+    await deliver(start, unsent("m2"));
     expect(await deliver(start, shared("m3", "3"))).toMatchObject([{ key: "queued:m3" }]);
     expect(runs).toHaveLength(2);
   });
