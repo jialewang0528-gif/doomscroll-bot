@@ -8,13 +8,19 @@ export const READING = [2, 10, 30, 60, 180, 300, 600, 900, 1200, 1800, 1800];
 /** For research and the caption. He already has his answer, or is waiting for it. */
 export const EXTRAS = [2, 10, 30, 60];
 
+/** Before he gets the caption as it is. He is waiting. */
+export const SOON = [2];
+
+/** For reading that caption properly once Google is back. Never six hours apart, or the daily job takes the run for dead. */
+export const LATER = [300, 900, 1800, 3600, 7200, 10_800, 14_400];
+
 /** Giving an item its ending needs only our own database, so it waits about a day for it to come back. */
 export const DATABASE_ONLY = [...READING, ...Array<number>(24).fill(3600)];
 
 /** After this long without a reading, he is told that it is slow. */
 export const SLOW_AFTER_SECONDS = 60;
 
-/** Retries of a call that may have been paid for, counted apart from outages. So at most three paid calls. */
+/** Retries of a question that may have been paid for, counted apart from outages. So at most three rounds. */
 const MAX_AGAIN = 2;
 
 export type Failed = { code: string; retry: Retry; afterSeconds: number };

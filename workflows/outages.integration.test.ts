@@ -1,6 +1,7 @@
+import { LATER } from "./schedule.ts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { db } from "../src/db.ts";
-import { addItem, createWorld, down, isGemini, readItem, resetDatabase, run, VIDEO_URL, type World } from "./world.fixture.ts";
+import { addItem, createWorld, down, isFirstModel, isGemini, readItem, resetDatabase, run, VIDEO_URL, type World } from "./world.fixture.ts";
 
 let world: World;
 beforeEach(async () => {
@@ -12,11 +13,11 @@ afterEach(() => { world.restore(); vi.restoreAllMocks(); });
 
 test("an hour of outage only delays the result, and the item never looks dead meanwhile", async () => {
   let failures = 0;
-  world.override = (url) => (isGemini(url) && failures++ < 8 ? down() : null);
+  world.override = (url) => (isGemini(url) && failures++ < 24 ? down() : null);
   const id = await addItem();
   const ages: number[] = [];
-  world.onEffect = async ({ url, when }) => {
-    if (when !== "before" || !url || !isGemini(url)) return;
+  world.onEffect = async ({ url, when, body }) => {
+    if (when !== "before" || !url || !isGemini(url) || !isFirstModel(body)) return;
     const hook = world.onEffect;
     world.onEffect = null;
     const { rows } = await db().query<{ age: number }>("SELECT extract(epoch FROM now() - updated_at)::float AS age FROM items WHERE id = $1", [id]);
@@ -78,8 +79,29 @@ test("the ending waits for our own database, longer than any other step", async 
   expect(world.messages).toHaveLength(1);
 });
 
-test("a caption is tried five times", async () => {
+test("while Google is down he gets the caption as it is after two rounds, and it is read properly later", async () => {
+  let askedBeforeReply = 0;
+  world.override = (url) => {
+    if (!isGemini(url)) return null;
+    if (world.messages.length === 0) askedBeforeReply++;
+    return world.asks.length <= 12 ? down() : null;
+  };
+  const id = await addItem({ sourceUrl: null, caption: "Raw words" });
+  await run(id);
+  expect(askedBeforeReply).toBe(6);
+  expect(world.messages.map(({ text }) => text)).toEqual([expect.stringMatching(/^Saved, but only from its caption: Raw words\n/)]);
+  expect(await readItem(id)).toMatchObject({ status: "ready", partial: true, error_code: "page", analysis: { title: "Try acme/tool", speech: "" } });
+});
+
+test("a caption that is never read properly is still kept, and the asking ends", async () => {
   world.override = (url) => (isGemini(url) ? down() : null);
-  await run(await addItem({ sourceUrl: null }));
-  expect(world.asks).toHaveLength(5);
+  const id = await addItem({ sourceUrl: null, caption: "Raw words" });
+  await run(id);
+  expect(world.asks.filter(isFirstModel)).toHaveLength(2 + 1 + LATER.length);
+  expect(world.messages).toHaveLength(1);
+  expect(await readItem(id)).toMatchObject({ status: "ready", partial: true, analysis: { summary: "Raw words" } });
+});
+
+test("no wait for a proper reading is so long that the daily job takes the run for dead", () => {
+  expect(Math.max(...LATER)).toBeLessThan(6 * 3600);
 });

@@ -2,7 +2,7 @@ import * as fc from "fast-check";
 import { describe, expect, test, vi } from "vitest";
 import { db } from "../db.ts";
 import { Analysis } from "../types.ts";
-import { askGemini, captionAsAnalysis, readCaption, readMedia } from "./gemini.ts";
+import { askGemini, captionAsAnalysis, GEMINI_MODELS, readCaption, readMedia } from "./gemini.ts";
 
 const KEY = "test-gemini-key-value";
 const GOOD = { title: "T", summary: "S", speech: "hello", onScreenText: "npm i x", steps: ["do it"], mentions: [{ name: "x", kind: "tool", urlSeen: null }] };
@@ -156,5 +156,84 @@ describe("fuzzing what the model writes", () => {
       await askGemini({ system: "s", input: [], fetchFn: async () => new Response(raw, { status }) })
         .then(({ text: answer }) => expect(answer.trim()).not.toBe(""), (error: unknown) => expect(error).toMatchObject({ name: "Failure" }));
     }), { numRuns: 2000 });
+  });
+});
+
+describe("when a model is busy", () => {
+  const [best, second, third] = GEMINI_MODELS as [string, string, string];
+  const busy = () => new Response("", { status: 503 });
+  const never = (init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init!.signal!.throwIfAborted();
+    init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason as Error));
+  });
+  /** Each model answers as told. `asked` holds the models in the order they were asked, `stopped` those that were cut off. */
+  function models(answers: Record<string, (init?: RequestInit) => Response | Promise<Response>>) {
+    const asked: string[] = [], stopped: string[] = [];
+    const fetchFn: typeof fetch = async (_url, init) => {
+      const { model } = JSON.parse(String(init!.body)) as { model: string };
+      asked.push(model);
+      init!.signal!.addEventListener("abort", () => stopped.push(model));
+      return answers[model]!(init);
+    };
+    return { asked, stopped, ask: (more = {}) => askGemini({ system: "s", input: [], fetchFn, headStartMs: 20, ...more }) };
+  }
+
+  test("only the best one is asked while it works", async () => {
+    const { asked, ask } = models({ [best]: () => completed("good") });
+    expect(await ask()).toMatchObject({ text: "good" });
+    expect(asked).toEqual([best]);
+  });
+
+  test.each([
+    ["overloaded", busy], ["retired", () => new Response("", { status: 404 })], ["cut short", () => Response.json({ status: "incomplete" })],
+    ["used up for today", () => Response.json({ error: { code: "quota_exceeded" } }, { status: 429 })],
+  ])("one that is %s hands over at once", async (_name, answer) => {
+    const { asked, ask } = models({ [best]: answer, [second]: () => completed("backup") });
+    expect(await ask({ headStartMs: 60_000 })).toMatchObject({ text: "backup" });
+    expect(asked).toEqual([best, second]);
+  });
+
+  test("two that hang are passed over, and are cut off once the third has answered", async () => {
+    const { asked, stopped, ask } = models({ [best]: never, [second]: never, [third]: () => completed("third") });
+    expect(await ask()).toMatchObject({ text: "third" });
+    expect(asked).toEqual([best, second, third]);
+    expect(stopped).toEqual(expect.arrayContaining([best, second]));
+  });
+
+  test("a slow one still wins if it answers first", async () => {
+    const { ask } = models({ [best]: () => new Promise((resolve) => setTimeout(() => resolve(completed("slow but best")), 60)), [second]: never, [third]: never });
+    expect(await ask()).toMatchObject({ text: "slow but best" });
+  });
+
+  test.each([["refused content", () => Response.json({ error: { code: "safety" } }, { status: 400 }), "gemini_blocked"], ["a bad key", () => new Response("", { status: 401 }), "gemini_http_401"]])(
+    "%s is not taken to another model", async (_name, answer, message) => {
+      const { asked, ask } = models({ [best]: answer });
+      await expect(ask({ headStartMs: 60_000 })).rejects.toMatchObject({ message, retry: "never" });
+      expect(asked).toEqual([best]);
+    });
+
+  test("no other model is asked once the time is up", async () => {
+    const { asked, ask } = models({ [best]: never });
+    await expect(ask({ headStartMs: 60_000, signal: AbortSignal.timeout(20) })).rejects.toMatchObject({ message: "gemini_timeout", retry: "again" });
+    expect(asked).toEqual([best]);
+  });
+
+  test("a search is asked once, because the free tier has none on any model", async () => {
+    const { asked, ask } = models({ [best]: busy });
+    await expect(ask({ search: true })).rejects.toMatchObject({ message: "gemini_http_503" });
+    expect(asked).toEqual([best]);
+  });
+
+  const quota = () => Response.json({ error: { code: "quota_exceeded" } }, { status: 429 });
+  const wait = (seconds: number) => () => new Response("", { status: 429, headers: { "retry-after": String(seconds) } });
+  test.each([
+    ["all are overloaded", [busy, busy, busy], { message: "gemini_http_503", retry: "wait" }],
+    ["one may have been billed", [busy, () => Response.json({ status: "incomplete" }), busy], { message: "gemini_truncated", retry: "again" }],
+    ["one is only busy", [quota, wait(50), wait(9)], { retry: "wait", afterSeconds: 9 }],
+    ["the day is used up on all", [quota, quota, quota], { message: "gemini_quota", retry: "never" }],
+  ] as const)("when %s, the right failure is reported", async (_name, [a, b, c], failure) => {
+    const { asked, ask } = models({ [best]: a, [second]: b, [third]: c });
+    await expect(ask()).rejects.toMatchObject(failure);
+    expect(asked).toHaveLength(3);
   });
 });

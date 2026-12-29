@@ -32,17 +32,25 @@ If any step needs a copied link, another app, or a computer of theirs to be awak
 - I9 **Unsend means delete.** If the owner unsends a DM, its messages are deleted, even if the unsend arrives first. The item and video go when no copy of that reel is left in the chat.
 - I10 **Cost is capped.** A daily item cap and per-video size cap. Over the cap, items are saved and wait. They are not dropped.
 
-## Unknown until a real DM is recorded
-Reports disagree on whether `payload.url` for `ig_reel` is an mp4 on Meta's CDN or an instagram.com page.
-- Parse both. Branch on the host and the response's content type, never on an assumption.
+## What Meta really sends for a shared reel
+The first real `ig_reel` (2026-12-29) held the full caption as `title` and an instagram.com page as `url`. There was no video.
+Other developers report an mp4 on Meta's CDN for some reels, so both are handled.
+- Branch on the host and the response's content type, never on an assumption.
 - If it is only a page link: do NOT scrape. Save the caption, research from it, and mark the item partial.
-- The first real payload is recorded, scrubbed, and becomes a test fixture. How much of a reel can be read is confirmed only then.
+- Other official routes were tried for that reel and gave no video: the message by its id, the conversation list, oEmbed (needs
+  Meta's review) and business discovery (needs another permission, and the creator's name).
+- `post_without_media` in the log lists the names of the fields that came with such a post, so a change would show.
+
+## When Google is overloaded
+- Every question goes to the best model first. If it fails, or is silent for 10 seconds, the next one is asked too. The first answer wins.
+- If no model answers, the owner gets the caption as it is, and it is read properly later the same day.
 
 ## Which Meta API
 Instagram API with **Unified Login** (`graph.facebook.com`, `instagram_basic` + `instagram_manage_messages`).
 Meta no longer lets new apps use the older Instagram Login setup. Standard Access is enough because the app only serves an account
-the person running it owns. Both the bot's account and the owner's main account must be accepted Instagram Testers, the app must be published, and
-"Allow access to messages" must be on in the Instagram app. If any of these is missing, Meta sends nothing and shows no error.
+the person running it owns. Both the bot's account and the owner's main account must be accepted Instagram Testers, and "Allow access to messages" must be on
+in the Instagram app. If either is missing, Meta sends nothing and shows no error. Meta's documentation also asks for the app to be
+published, but messages between two testers arrived without that.
 
 ## Owner pairing
 Meta gives each sender an app-scoped ID that is not known in advance. The owner DMs a one-time code (`PAIRING_CODE`).

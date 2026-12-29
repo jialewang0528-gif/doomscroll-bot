@@ -7,7 +7,7 @@ send it to a friend. Later you ask Claude about it, on any device:
 
 Claude knows what was said, what was on screen, what the caption said, which repo or tool it was, and any note you typed with it.
 
-**Status:** tested against simulated Instagram, Gemini and GitHub. Not yet proven with a real reel. See [Limits](#limits).
+**Status:** running, with one real reel so far. Instagram sent only that reel's caption and a link, not its video. See [Limits](#limits).
 
 ## How it works
 
@@ -38,8 +38,10 @@ The rules every change must keep, and how each is tested, are in [SPEC.md](SPEC.
 
 ## Limits
 
-- Instagram may send only a link instead of the video for some reels. Then only the caption can be read, and the bot says so.
+- Instagram may send only a link instead of the video for a reel. Then only the caption can be read, and the bot says so.
+  To have all of it read, send the bot a screen recording or the saved video as a message.
 - Pasted links, disappearing media and group chats do not work. Share the reel itself.
+- Google's models are sometimes overloaded, so three free ones stand in for each other. The backups can be less exact.
 - The video reader makes mistakes. Treat what it writes as a draft.
 
 ## Develop

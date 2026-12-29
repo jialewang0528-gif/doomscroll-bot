@@ -112,6 +112,19 @@ export async function readCaptionOnly(itemId: string, attempt: number, why: Erro
   return saveReading(itemId, attempt, item, await readCaption(item.caption), why);
 }
 
+/** Used when Google is down. He gets the caption as it is now, and `rereadCaption` replaces it later. */
+export async function keepCaption(itemId: string, attempt: number, why: ErrorCode): Promise<boolean> {
+  const item = await loadMine(itemId, attempt);
+  if (item?.analysis) return true;
+  if (!item?.caption?.trim()) return false;
+  return saveReading(itemId, attempt, item, captionAsAnalysis(item.caption), why);
+}
+
+export async function rereadCaption(itemId: string, attempt: number, why: ErrorCode): Promise<void> {
+  const item = await loadMine(itemId, attempt);
+  if (item?.caption?.trim()) await saveReading(itemId, attempt, item, await readCaption(item.caption), why);
+}
+
 /** Each finding is saved as soon as it is there, so neither a retry nor a killed process pays for it twice. */
 export async function research(itemId: string, attempt: number): Promise<void> {
   const item = await loadMine(itemId, attempt);

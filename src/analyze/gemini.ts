@@ -1,3 +1,4 @@
+import { setTimeout as pause } from "node:timers/promises";
 import * as z from "zod";
 import { config } from "../config.ts";
 import { Failure, guarded, httpFailure } from "../media/failure.ts";
@@ -5,7 +6,13 @@ import type { Media } from "../media/fetch.ts";
 import { Analysis } from "../types.ts";
 import { storable } from "./text.ts";
 
-export const GEMINI_MODEL = "gemini-3.8-flash";
+/** The best one first. Google overloads its models one at a time, so the others stand by. All are on the free tier. */
+export const GEMINI_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3-flash-preview"];
+export const GEMINI_MODEL = GEMINI_MODELS[0]!;
+/** After this long without an answer the next model is asked too, and the first answer wins. */
+const HEAD_START_MS = 10_000;
+/** Without media an answer takes seconds, and he is waiting for it. */
+const CAPTION_TIMEOUT_MS = 30_000;
 const API = "https://generativelanguage.googleapis.com";
 /** Google's pages give 20 MB and 100 MB as the inline limit. Base64 adds a third, so this stays under the lower one. */
 const INLINE_MAX_BYTES = 14 * 1024 * 1024;
@@ -21,6 +28,7 @@ type Ask = {
   search?: boolean;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
+  headStartMs?: number;
 };
 export type Answer = { text: string; sources: string[] };
 
@@ -74,16 +82,47 @@ function answerFrom(body: unknown): Answer {
 
 const keyHeader = () => ({ "x-goog-api-key": config().GEMINI_API_KEY });
 
-export async function askGemini({ system, input, schema, search, signal = AbortSignal.timeout(90_000), fetchFn = fetch }: Ask): Promise<Answer> {
+/** One slow or overloaded model never holds up an answer. If all of them fail, one failure speaks for all. */
+export async function askGemini({ signal = AbortSignal.timeout(90_000), headStartMs = HEAD_START_MS, ...ask }: Ask): Promise<Answer> {
+  const answered = new AbortController();
+  const tries: Promise<Answer>[] = [];
+  const failures: Failure[] = [];
+  try {
+    // The free tier has no search on any model, so asking the others would only use up their limits.
+    for (const model of ask.search ? [GEMINI_MODEL] : GEMINI_MODELS) {
+      const mine = askModel(model, { ...ask, signal: AbortSignal.any([signal, answered.signal]) });
+      tries.push(mine);
+      const failed = mine.catch((error: Failure) => void failures.push(error));
+      const waited = pause(headStartMs, undefined, { signal: answered.signal }).catch(() => {});
+      const answer = await Promise.race([Promise.any(tries).catch(() => {}), failed, waited]);
+      if (answer) return answer;
+      if (signal.aborted || failures.some(isFinal)) break;
+    }
+    return await Promise.any(tries).catch(() => { throw speaksForAll(failures); });
+  } finally {
+    answered.abort();
+  }
+}
+
+/** A refused text or key is refused by every model. A used-up quota or a retired name is one model's own. */
+const isFinal = ({ message, retry }: Failure) => retry === "never" && message !== "gemini_quota" && message !== "gemini_http_404";
+
+/** What may have been billed counts first, so that it is not repeated for hours. Then any hope that waiting helps. */
+function speaksForAll(failures: Failure[]): Failure {
+  const waits = failures.filter(({ retry }) => retry === "wait").sort((a, b) => a.afterSeconds - b.afterSeconds);
+  return failures.find(({ retry }) => retry === "again") ?? waits[0] ?? failures.find(isFinal) ?? failures[0]!;
+}
+
+async function askModel(model: string, { system, input, schema, search, signal, fetchFn = fetch }: Ask): Promise<Answer> {
   // A timeout may already have been billed, so it is not repeated for hours.
   return guarded("gemini", async () => {
     const response = await fetchFn(`${API}/v1beta/interactions`, {
       method: "POST",
       redirect: "error",
       headers: { ...keyHeader(), "content-type": "application/json" },
-      signal,
+      signal: signal!,
       body: JSON.stringify({
-        model: GEMINI_MODEL,
+        model,
         // Google keeps requests for 55 days unless told not to.
         store: false,
         system_instruction: system,
@@ -170,7 +209,7 @@ async function analyze(media: Content[], caption: string | null, signal?: AbortS
 
 export async function readCaption(caption: string, fetchFn?: typeof fetch): Promise<Analysis> {
   // Nothing was heard or seen, so the model may not claim otherwise.
-  return { ...(await analyze([], caption, undefined, fetchFn)), speech: "", onScreenText: "" };
+  return { ...(await analyze([], caption, AbortSignal.timeout(CAPTION_TIMEOUT_MS), fetchFn)), speech: "", onScreenText: "" };
 }
 
 const UploadedFile = z.object({

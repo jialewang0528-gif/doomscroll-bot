@@ -6,7 +6,7 @@ import { videoPath } from "../src/media/store.ts";
 import { saveToken } from "../src/instagram/token.ts";
 import { startProcessing } from "../src/start.ts";
 import { finish as finishEnding } from "./stages.ts";
-import { addItem, countEffects, createWorld, decidesReply, down, finish, geminiAnswer, isGemini, OWNER_ID, READING, readItem, REPO, resetDatabase, run, startOver, VIDEO_URL, type World } from "./world.fixture.ts";
+import { addItem, countEffects, createWorld, decidesReply, down, finish, geminiAnswer, isFirstModel, isGemini, OWNER_ID, READING, readItem, REPO, resetDatabase, run, startOver, VIDEO_URL, type World } from "./world.fixture.ts";
 
 let world: World;
 let logs: string[];
@@ -145,7 +145,8 @@ describe("what he hears, and when", () => {
     await run(await addItem());
     await run(await addItem({ caption: null }));
     expect(speech()).toEqual(["Saved, but only from its caption: My caption\nToday's reading limit is used up. Send it again tomorrow for the rest.", "I've used up today's reading limit. Send it again tomorrow."]);
-    expect(world.asks).toHaveLength(3);
+    // Two videos, and the first one's caption twice: no question is asked again once every model's day is used up.
+    expect(world.asks.filter(isFirstModel)).toHaveLength(4);
   });
 
   test("a pasted link is told to be shared instead", async () => {
@@ -483,7 +484,7 @@ describe("when only part of it can be read", () => {
     await run(id);
     const item = await readItem(id);
     expect(item).toMatchObject({ status: "ready", partial: true, analysis: { summary: "First line github.com/acme/tool\nmore" } });
-    expect(item!.research!.findings[0]!.webSummary).toContain("Not checked");
+    expect(item!.research!.findings[0]).toMatchObject({ match: "confirmed" });
     expect(world.messages[0]!.text).toBe("Saved, but only from its caption: First line github. com/acme/tool\nI couldn't read the video. Send it again, or send a screen recording.");
   });
 

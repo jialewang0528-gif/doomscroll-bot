@@ -122,6 +122,9 @@ export function createWorld() {
   });
 }
 
+/** Every model may be asked in one round, and the best one always is. */
+export const isFirstModel = (body: string) => body.includes('"model":"gemini-3.8-flash"');
+
 export async function resetDatabase(): Promise<void> {
   Object.assign(process.env, { BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_teststore_fake", VERCEL_BLOB_RETRIES: "0", STAGE_RETRY_DELAY_MS: "0", SLOW_NOTICE_MS: "60000" });
   await db().query("TRUNCATE items, item_messages, replies, owner, settings");

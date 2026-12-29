@@ -161,7 +161,7 @@ vercel firewall publish
    - **Callback URL:** the value of `APP_URL`, then `/api/instagram`. For example, `https://YOUR-APP.vercel.app/api/instagram`
    - **Verify token:** the value of `META_VERIFY_TOKEN` in `.env.local`
 2. Select **Verify and save**. Then subscribe to the **messages** field.
-3. Click **Publish** in the left menu. Meta sends nothing to an unpublished app. If it asks for a privacy policy, an icon or a category, you skipped part of step 4. You do not need App Review, because the bot only serves accounts you own.
+3. Go on without publishing the app. Meta's documentation asks for it, but messages between two accepted testers have arrived without it. Only if the bot never answers in step 8, come back and click **Publish** in the left menu. If it asks for a privacy policy, an icon or a category, you skipped part of step 4. You do not need App Review, because the bot only serves accounts you own.
 4. Turn on messages for the bot's account:
 
    ```bash
@@ -199,7 +199,7 @@ Every line should start with `OK`. If one says `FIX`, do what it says and run it
 
 Now open any reel in Instagram, tap **Share**, and send it to the bot. Within a few minutes it answers `Saved:` and a title. Then ask Claude: *what was the reel I just sent?*
 
-If the bot stays silent but every line is `OK`, check the three things that cannot be tested from your computer: the app is **published**, **both** accounts accepted their tester invites, and you sent the reel from the account you paired.
+If the bot stays silent but every line is `OK`, check the three things that cannot be tested from your computer: **both** accounts accepted their tester invites, the app is **published** if nothing arrives without that, and you sent the reel from the account you paired.
 
 ## Update to a newer version
 

@@ -1,8 +1,8 @@
 import { sleep } from "workflow";
-import { DATABASE_ONLY, EXTRAS, KILLED, nextWait, READING, SLOW_AFTER_SECONDS, type Failed } from "./schedule.ts";
+import { DATABASE_ONLY, EXTRAS, KILLED, LATER, nextWait, READING, SLOW_AFTER_SECONDS, SOON, type Failed } from "./schedule.ts";
 import type { ErrorCode } from "../src/types.ts";
 import { reasonFor } from "./reasons.ts";
-import { cleanUp, explain, finish, readCaptionOnly, readVideo, reply, research, sayItIsSlow, tryOnce, type Outcome, type Reading } from "./stages.ts";
+import { cleanUp, explain, finish, keepCaption, readCaptionOnly, readVideo, reply, rereadCaption, research, sayItIsSlow, tryOnce, type Outcome, type Reading } from "./stages.ts";
 
 /**
  * Reads and researches one reel. Steps pass only ids: everything else is in Postgres and private storage,
@@ -17,6 +17,7 @@ export async function processReel(itemId: string, attempt: number): Promise<void
   if (reading.saved) {
     // He hears back now. Research goes on without him.
     await persist(EXTRAS, () => replyStep(itemId, attempt));
+    if (reading.unread) await persist(LATER, () => rereadCaptionStep(itemId, attempt, reading.why ?? "internal"));
     await persist(EXTRAS, () => researchStep(itemId, attempt));
     await persist(EXTRAS, () => explainStep(itemId, attempt));
   }
@@ -42,7 +43,10 @@ async function pause(seconds: number, override: string | undefined): Promise<voi
   if (milliseconds > 0) await sleep(milliseconds);
 }
 
-async function readAndSayIfSlow(itemId: string, attempt: number): Promise<Reading> {
+/** `unread` means that the caption was kept as it is, because Google was down. */
+type Answered = Reading & { unread?: true };
+
+async function readAndSayIfSlow(itemId: string, attempt: number): Promise<Answered> {
   const reading = read(itemId, attempt);
   const slow = pause(SLOW_AFTER_SECONDS, process.env.SLOW_NOTICE_MS).then(() => "slow" as const);
   // Waited for, so the notice can never come after the answer.
@@ -50,13 +54,15 @@ async function readAndSayIfSlow(itemId: string, attempt: number): Promise<Readin
   return reading;
 }
 
-async function read(itemId: string, attempt: number): Promise<Reading> {
+async function read(itemId: string, attempt: number): Promise<Answered> {
   const video = await persist(READING, (tries) => readVideoStep(itemId, attempt, tries));
   const reading: Reading = "result" in video ? video.result : { saved: false, why: reasonFor(video.failed.code) };
   const { saved, why } = reading;
   if (saved || !why) return reading;
-  const caption = await persist(EXTRAS, () => readCaptionStep(itemId, attempt, why));
-  return { saved: "result" in caption && caption.result, why };
+  const caption = await persist(SOON, () => readCaptionStep(itemId, attempt, why));
+  if ("result" in caption) return { saved: caption.result, why };
+  const kept = await persist(EXTRAS, () => keepCaptionStep(itemId, attempt, why));
+  return { saved: "result" in kept && kept.result, why, unread: true };
 }
 
 async function readVideoStep(itemId: string, attempt: number, tries: number): Promise<Outcome<Reading>> {
@@ -67,6 +73,16 @@ async function readVideoStep(itemId: string, attempt: number, tries: number): Pr
 async function readCaptionStep(itemId: string, attempt: number, why: ErrorCode): Promise<Outcome<boolean>> {
   "use step";
   return tryOnce("caption", itemId, () => readCaptionOnly(itemId, attempt, why));
+}
+
+async function keepCaptionStep(itemId: string, attempt: number, why: ErrorCode): Promise<Outcome<boolean>> {
+  "use step";
+  return tryOnce("keep_caption", itemId, () => keepCaption(itemId, attempt, why));
+}
+
+async function rereadCaptionStep(itemId: string, attempt: number, why: ErrorCode): Promise<Outcome<void>> {
+  "use step";
+  return tryOnce("reread_caption", itemId, () => rereadCaption(itemId, attempt, why));
 }
 
 async function slowStep(itemId: string, attempt: number): Promise<Outcome<void>> {
@@ -100,6 +116,6 @@ async function cleanUpStep(itemId: string, attempt: number): Promise<Outcome<voi
 }
 
 /** One try each. The SDK's own retries would hide a killed step from the count above. */
-for (const step of [readVideoStep, readCaptionStep, slowStep, replyStep, researchStep, explainStep, finishStep, cleanUpStep]) {
+for (const step of [readVideoStep, readCaptionStep, keepCaptionStep, rereadCaptionStep, slowStep, replyStep, researchStep, explainStep, finishStep, cleanUpStep]) {
   Object.assign(step, { maxRetries: 0 });
 }

@@ -77,6 +77,8 @@ function readAttachment(attachment: Fields, attachmentIndex: number, message: Me
   const url = asHttpsUrl(payload.url);
   const page = url && readPage(url);
   const videoId = asId(payload.reel_video_id);
+  // Names only. Meta sends a video for some posts and just their page for others, and this shows if that changes.
+  if (page) console.warn("post_without_media", type, Object.keys(payload).filter((name) => /^[a-z_]{1,40}$/.test(name)).sort().join());
   const mediaId = videoId ?? asId(payload.ig_post_media_id) ?? asId(payload.id) ?? (url && assetId(url));
   return {
     ...message,

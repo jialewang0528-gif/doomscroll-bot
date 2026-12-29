@@ -4,7 +4,7 @@ import { getHookByToken, getRun } from "workflow/api";
 import { getWorld } from "workflow/runtime";
 import { startProcessing } from "../src/start.ts";
 import { READING, SLOW_AFTER_SECONDS } from "./schedule.ts";
-import { addItem, createWorld, down, isGemini, readItem, resetDatabase, type World } from "./world.fixture.ts";
+import { addItem, createWorld, down, isFirstModel, isGemini, readItem, resetDatabase, type World } from "./world.fixture.ts";
 
 let world: World;
 beforeEach(async () => {
@@ -40,5 +40,5 @@ test("two hours of a reader that never answers, with every wait really slept", {
   expect(world.messages.map(({ text }) => text)).toEqual([
     "Got it. Reading is slow right now, I'll message you as each reel is done.", "I couldn't read that one. Send it again to retry, or send a screen recording.",
   ]);
-  expect(world.asks).toHaveLength(READING.length + 1);
+  expect(world.asks.filter(isFirstModel)).toHaveLength(READING.length + 1);
 });
