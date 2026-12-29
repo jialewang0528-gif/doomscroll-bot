@@ -53,6 +53,15 @@ test("500 when the save fails", async () => {
   expect(startProcessing).not.toHaveBeenCalled();
 });
 
+test("when nothing can be saved, the reply work ends quietly instead of printing the database's error", async () => {
+  later.length = 0;
+  await db().query("ALTER TABLE owner RENAME TO hidden");
+  const response = await send(dm("m1", { text: "hi" })).finally(() => db().query("ALTER TABLE hidden RENAME TO owner"));
+  expect(response.status).toBe(500);
+  expect(later).toHaveLength(1);
+  await expect(later[0]!()).resolves.toBeUndefined();
+});
+
 test("500 before Meta's five seconds when a start hangs", async () => {
   startProcessing.mockImplementation(() => new Promise(() => {}));
   const began = Date.now();

@@ -309,7 +309,7 @@ describe("every copy of a reel counts", () => {
     await finish("ready");
     const unnamed = dm("m2", { attachments: [{ type: "video", payload: { url: "https://scontent.cdninstagram.com/a.mp4" } }] }, { at: T0 + 1000 });
     await expect(deliver(async () => { throw new Error("crash"); }, unnamed)).rejects.toThrow();
-    await deliver(start, shared("m2", "9", T0 + 1000));
+    await deliver(start, shared("m2", "9", T0 + 1000), shared("m3", "9", T0 + 2000));
     expect(runs).toContain(`${(await items()).find((item) => item.mid === "m2").id}:1`);
   });
 
