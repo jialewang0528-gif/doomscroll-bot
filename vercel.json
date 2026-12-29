@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
   "routes": [{ "src": "/\\.well-known/workflow/v1/webhook(?:/.*)?", "mitigate": { "action": "deny" } }],
   "crons": [{ "path": "/api/daily", "schedule": "0 1 * * *" }]
 }
