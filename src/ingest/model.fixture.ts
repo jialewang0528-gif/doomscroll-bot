@@ -2,7 +2,7 @@ import * as fc from "fast-check";
 import { expect, vi } from "vitest";
 import { config } from "../config.ts";
 import { db } from "../db.ts";
-import { startWaiting, restartStuck } from "./daily.ts";
+import { finishEndings, restartStuck, startWaiting } from "./daily.ts";
 import { parseEvents } from "./parse.ts";
 import { ACCOUNT, delivery, dm, lookaside, OWNER, T0 } from "./payloads.fixture.ts";
 import { receive, type Reply } from "./receive.ts";
@@ -16,12 +16,12 @@ type Message = { mid: string; at: number; reels: string[]; text: boolean };
 /** What the start of each run does in this step, in turn: works, never happens, or happens but is not confirmed. */
 type Fault = "ok" | "lost" | "unconfirmed";
 /** `born` tells an item apart from an earlier one for the same reel that was unsent. */
-type Item = { born: number; mid: string; at: number; status: string; attempt: number; partial: boolean; diedAt: boolean; neverBegins: boolean };
+type Item = { born: number; copies: Map<string, number>; status: string; attempt: number; partial: boolean; diedAt: boolean; neverBegins: boolean };
 type Model = {
   items: Map<string, Item>; typed: Set<string>; unsent: Set<string>; delivered: Set<string>;
   charged: Map<string, number>; day: number; today: number; cap: number; births: number; runs: Set<string>; replies: Map<string, string>;
 };
-type Real = { runs: Set<string>; sent: Map<string, string> };
+type Real = { runs: Set<string> };
 
 /** "ig:" reels arrive as a page link, "media:" reels with a video address. Fewer reels means more collisions. */
 const REELS = ["ig:PAGE001", "media:1", "media:2"];
@@ -52,22 +52,32 @@ function starter(real: Real, faults: Fault[]) {
   };
 }
 
-function sendAll(real: Real, replies: Reply[]) {
+/** Like sendReply: the first claim of a key is the only one. What was sent goes in a table of its own. */
+async function sendAll(replies: Reply[]) {
   for (const { key, text, to } of replies) {
     expect(to).toBe(OWNER);
-    if (!real.sent.has(key)) real.sent.set(key, text);
+    const { rowCount } = await db().query("INSERT INTO replies (reply_key) VALUES ($1) ON CONFLICT DO NOTHING", [key]);
+    if (rowCount) await db().query("INSERT INTO sent (text) VALUES ($1)", [text]);
   }
+}
+
+/** The workflow's ending: every reel here has a caption, so nothing fails for good. An ending that exists is kept. */
+async function finish(itemId: string, attempt: number) {
+  await db().query(`UPDATE items SET status = 'ready', partial = true, updated_at = now(), analysis = '{"title":"Title"}'
+    WHERE id = $1 AND attempt = $2 AND status IN ('received', 'processing')`, [itemId, attempt]);
+  await sendAll([{ key: `item:${itemId}:${attempt}`, to: OWNER, text: "the ending" }]);
 }
 
 async function deliverReal(real: Real, events: unknown[], faults: Fault[]): Promise<boolean> {
   const { replies, complete } = await receive(parseEvents(delivery(...events), ACCOUNT), starter(real, faults));
-  sendAll(real, replies);
+  await sendAll(replies);
   return complete;
 }
 
 // ---- The model side ----
 
 const runOf = (item: Item) => `${item.born}:${item.attempt}`;
+const newest = (item: Item) => [...item.copies].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
 
 /** Lets waiting items in, oldest first, and starts them. Returns false if any start was not confirmed. */
 function admitAndStart(model: Model, waiting: [string, Item][], faults: Fault[]): { ok: boolean; held: Set<string> } {
@@ -97,10 +107,14 @@ function deliverModel(model: Model, messages: Message[], faults: Fault[]): boole
     if (reels.length === 0 && !text) reply(`unreadable:${mid}`, "unreadable");
     for (const key of reels) {
       const item = model.items.get(key);
-      if (!item) { model.items.set(key, { born: model.births++, mid, at, status: "received", attempt: 1, partial: false, diedAt: false, neverBegins: false }); continue; }
-      if (item.mid === mid || at <= item.at) continue;
+      if (!item) {
+        model.items.set(key, { born: model.births++, copies: new Map([[mid, at]]), status: "received", attempt: 1, partial: false, diedAt: false, neverBegins: false });
+        continue;
+      }
+      if (item.copies.has(mid)) continue;
+      item.copies.set(mid, at);
       if (item.status === "failed" || (item.status === "ready" && item.partial && key.startsWith("media:"))) {
-        model.items.set(key, { ...item, mid, at, status: "received", attempt: item.attempt + 1, diedAt: false, neverBegins: false });
+        model.items.set(key, { ...item, status: "received", attempt: item.attempt + 1, diedAt: false, neverBegins: false });
       } else if (item.status === "ready") reply(`already:${mid}:${item.born}`, item.partial ? "already partial" : "already");
     }
   }
@@ -109,14 +123,14 @@ function deliverModel(model: Model, messages: Message[], faults: Fault[]): boole
     if (item.status === "received") waiting.set(key, item);
   }
   const { ok, held } = admitAndStart(model, [...waiting], faults);
-  for (const { mid, reels } of kept) if (reels.some((key) => held.has(key))) reply(`queued:${mid}`, "queued");
+  if (held.size > 0) reply("limit", "limit");
   return ok;
 }
 
 function unsendModel(model: Model, mid: string) {
   model.unsent.add(mid);
   model.typed.delete(mid);
-  for (const [key, item] of model.items) if (item.mid === mid) model.items.delete(key);
+  for (const [key, item] of model.items) if (item.copies.delete(mid) && item.copies.size === 0) model.items.delete(key);
 }
 
 // ---- Steps ----
@@ -173,13 +187,16 @@ const runSteps: fc.Arbitrary<Step>[] = [
     await db().query("UPDATE items SET status = 'processing', updated_at = now() WHERE content_key = $1 AND attempt = $2", [key, item.attempt]);
     item.status = "processing";
   }, (model) => canRun(model, key, ["received"]))),
-  fc.record({ key: fc.constantFrom(...REELS), end: fc.constantFrom("ready", "partial", "failed") }).map(({ key, end }) => (
-    step(`run of ${key} ends ${end}`, async (model) => {
+  fc.record({ key: fc.constantFrom(...REELS), end: fc.constantFrom("ready", "partial", "failed"), told: fc.boolean() }).map(({ key, end, told }) => (
+    step(`run of ${key} ends ${end}${told ? "" : " untold"}`, async (model) => {
       const item = model.items.get(key)!;
       item.status = end === "failed" ? "failed" : "ready";
       item.partial = end === "partial";
-      await db().query(`UPDATE items SET status = $2, partial = $3, error_code = CASE WHEN $2 = 'failed' THEN 'internal' END,
-        analysis = CASE WHEN $2 = 'ready' THEN '{"title":"Title"}'::jsonb END WHERE content_key = $1`, [key, item.status, item.partial]);
+      const ended = await db().query(`UPDATE items SET status = $2, partial = $3, updated_at = now(), error_code = CASE WHEN $2 = 'failed' THEN 'internal' END,
+        analysis = CASE WHEN $2 = 'ready' THEN '{"title":"Title"}'::jsonb END WHERE content_key = $1 RETURNING id`, [key, item.status, item.partial]);
+      if (!told) return;
+      model.replies.set(`item:${runOf(item)}`, "ending");
+      await finish(ended.rows[0].id, item.attempt);
     }, (model) => canRun(model, key, ["received", "processing"])))),
   fc.constantFrom(...REELS).map((key) => step(`run of ${key} dies`, async (model) => {
     model.items.get(key)!.diedAt = true;
@@ -212,44 +229,48 @@ async function nextDay(model: Model) {
 }
 
 async function daily(model: Model, real: Real, faults: Fault[]) {
-  sendAll(real, await restartStuck());
-  const order = (await db().query("SELECT content_key FROM items ORDER BY created_at, id")).rows.map((row) => row.content_key as string);
-  const complete = await startWaiting(starter(real, faults)).then(() => true, () => false);
+  await restartStuck();
+  await finishEndings(finish);
+  const { rows } = await db().query("SELECT content_key FROM items ORDER BY created_at, id");
+  const complete = await startWaiting(starter(real, faults), 0).then(() => true, () => false);
   for (const item of model.items.values()) {
     const admittedOn = model.charged.get(runOf(item));
     const lost = item.status === "received" && admittedOn !== undefined && admittedOn < model.day;
-    if (!lost && !(item.status === "processing" && item.diedAt)) continue;
-    item.diedAt = false;
-    item.neverBegins = false;
-    if (item.attempt >= 3) {
-      item.status = "failed";
-      model.replies.set(`stuck:${runOf(item)}`, "stuck");
-    } else Object.assign(item, { status: "received", attempt: item.attempt + 1 });
+    if (lost || (item.status === "processing" && item.diedAt)) {
+      item.diedAt = false;
+      item.neverBegins = false;
+      if (item.attempt < 3) Object.assign(item, { status: "received", attempt: item.attempt + 1 });
+      else Object.assign(item, { status: "ready", partial: true });
+    }
+    if (item.status === "ready" || item.status === "failed") model.replies.set(`item:${runOf(item)}`, "ending");
   }
-  const waiting = order.map((key) => [key, model.items.get(key)!] as [string, Item]).filter(([, item]) => item.status === "received");
-  expect(complete).toBe(admitAndStart(model, waiting, faults).ok);
+  const received = rows.map((row) => [row.content_key, model.items.get(row.content_key)!] as [string, Item]).filter(([, item]) => item.status === "received");
+  const letIn = ([, item]: [string, Item]) => model.charged.has(runOf(item));
+  const { ok } = admitAndStart(model, [...received.filter(letIn), ...received.filter((each) => !letIn(each))], faults);
+  expect(complete).toBe(ok);
 }
 
 /** The database, the runs and the replies must be exactly what the model says, and the promises in SPEC.md must hold. */
 async function compare(model: Model, real: Real) {
-  const items = (await db().query("SELECT content_key, mid, status, attempt, partial FROM items ORDER BY content_key")).rows;
+  const items = (await db().query(`SELECT content_key, mid, sent_at, status, attempt, partial,
+    (SELECT array_agg(mid ORDER BY mid) FROM item_messages WHERE item_id = items.id) AS copies FROM items ORDER BY content_key`)).rows;
   const messages = (await db().query("SELECT mid FROM messages ORDER BY mid")).rows.map((row) => row.mid);
   const unsent = (await db().query("SELECT mid FROM deleted_mids ORDER BY mid")).rows.map((row) => row.mid);
-  expect(items.map(({ content_key, mid, status, attempt, partial }) => ({ key: content_key, mid, status, attempt, partial }))).toEqual(
-    [...model.items].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, { mid, status, attempt, partial }]) => ({
-      key, mid, status, attempt, partial: status === "ready" ? partial : expect.any(Boolean),
+  expect(items.map(({ content_key, sent_at, ...rest }) => ({ key: content_key, at: sent_at.getTime(), ...rest }))).toEqual(
+    [...model.items].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, item]) => ({
+      key, mid: newest(item), at: item.copies.get(newest(item)), status: item.status, attempt: item.attempt, copies: [...item.copies.keys()].sort(),
+      partial: item.status === "ready" ? item.partial : expect.any(Boolean),
     })));
   expect(messages).toEqual([...model.typed].sort());
   expect(unsent).toEqual([...model.unsent].sort());
   expect(real.runs.size, "every run the model expects, and no other").toBe(model.runs.size);
-  expect(kinds(real.sent.values())).toEqual([...model.replies.values()].sort());
+  const texts = (await db().query("SELECT text FROM sent")).rows.map((row) => row.text as string);
+  expect(kinds(texts)).toEqual([...model.replies.values()].sort());
 
   // Promises that do not depend on the model being right.
-  expect(items.filter((item) => model.unsent.has(item.mid)), "I9").toEqual([]);
+  expect(items.filter((item) => item.copies.some((mid: string) => model.unsent.has(mid))), "I9").toEqual([]);
   for (const { mid, reels } of MESSAGES.filter((each) => model.delivered.has(each.mid) && !model.unsent.has(each.mid))) {
-    // Known gap: a reel sent twice belongs to one message, so unsending that one removes it for both.
-    const explained = (key: string) => MESSAGES.some((other) => other.reels.includes(key) && model.unsent.has(other.mid));
-    expect(reels.filter((key) => !items.some((item) => item.content_key === key) && !explained(key)), `I1: ${mid}`).toEqual([]);
+    expect(reels.filter((key) => !items.some((item) => item.content_key === key)), `I1: ${mid}`).toEqual([]);
   }
   // A run admitted yesterday whose start was lost may begin today, so what is counted is admissions.
   const charged = await db().query("SELECT count(*)::int AS n FROM settings WHERE key LIKE 'run:%' AND updated_at >= date_trunc('day', now(), 'UTC')");
@@ -258,8 +279,8 @@ async function compare(model: Model, real: Real) {
 
 function kinds(texts: Iterable<string>): string[] {
   const known: [RegExp, string][] = [
-    [/^I can't read that kind of message\. Share a reel/, "unreadable"], [/^Already saved, but only from its caption: .+\. Send a screen/, "already partial"],
-    [/^Already saved: .+\. Ask Claude about it\.$/, "already"], [/^Saved, but I've hit today's limit\./, "queued"], [/^I couldn't finish reading .+\. Send it again/, "stuck"],
+    [/^I can't read that kind of message\. Share the reel/, "unreadable"], [/^Already saved, but only from its caption: .+\. Send a screen/, "already partial"],
+    [/^Already saved: .+\. Ask Claude about it\.$/, "already"], [/^Saved, but I've hit today's limit\./, "limit"], [/^the ending$/, "ending"],
   ];
   return [...texts].map((text) => known.find(([shape]) => shape.test(text))?.[1] ?? `unexpected: ${text}`).sort();
 }
@@ -276,18 +297,21 @@ async function settleEverything(model: Model, real: Real) {
       if (!canRun(model, key, ["received"])) continue;
       item.status = "ready";
       item.partial = false;
-      await db().query("UPDATE items SET status = 'ready', partial = false WHERE content_key = $1", [key]);
+      await db().query("UPDATE items SET status = 'ready', partial = false, updated_at = now() WHERE content_key = $1", [key]);
     }
     await compare(model, real);
   }
   const open = await db().query("SELECT content_key, status FROM items WHERE status IN ('received', 'processing')");
   expect(open.rows, "I6: every item ends").toEqual([]);
+  await daily(model, real, ["ok"]);
+  const untold = await db().query("SELECT 1 FROM items WHERE NOT EXISTS (SELECT 1 FROM replies WHERE reply_key = 'item:' || id || ':' || attempt)");
+  expect(untold.rowCount, "every ending is told").toBe(0);
 }
 
 const EXPECTED = [
   "deliver", "deliver five times at once", "unsend", "unsend in the same batch", "daily job", "midnight", "run of begins", "run of dies",
   "run of ends ready", "run of ends partial", "run of ends failed",
-  "reply: unreadable", "reply: already", "reply: already partial", "reply: queued", "reply: stuck",
+  "reply: unreadable", "reply: already", "reply: already partial", "reply: limit", "reply: ending",
 ];
 
 /**
@@ -299,14 +323,15 @@ export async function explore(): Promise<void> {
   vi.spyOn(console, "error").mockImplementation(() => {});
   // Only durability after a power cut is given up, which these histories do not test.
   await db().query("SET synchronous_commit = off");
+  await db().query("CREATE TABLE sent (text text NOT NULL)");
   const property = fc.asyncProperty(fc.integer({ min: 1, max: 4 }), fc.commands([...steps, ...runSteps, ...runSteps, ...runSteps], { maxCommands: 40, size: "max" }), async (cap, commands) => {
     config().DAILY_ITEM_CAP = cap;
-    await db().query("DELETE FROM items; DELETE FROM messages; DELETE FROM deleted_mids; DELETE FROM settings; DELETE FROM owner");
+    await db().query("DELETE FROM items; DELETE FROM messages; DELETE FROM deleted_mids; DELETE FROM settings; DELETE FROM owner; DELETE FROM replies; DELETE FROM sent");
     await db().query("INSERT INTO owner (sender_id) VALUES ($1)", [OWNER]);
     const model: Model = {
       items: new Map(), typed: new Set(), unsent: new Set(), delivered: new Set(), charged: new Map(), day: 0, today: 0, cap, births: 0, runs: new Set(), replies: new Map(),
     };
-    const real: Real = { runs: new Set(), sent: new Map() };
+    const real: Real = { runs: new Set() };
     await fc.asyncModelRun(() => ({ model, real }), commands);
     await settleEverything(model, real);
   });

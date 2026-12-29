@@ -2,8 +2,9 @@ import { after } from "next/server";
 import { config } from "../../../src/config.ts";
 import { readBody } from "../../../src/ingest/body.ts";
 import { within } from "../../../src/ingest/deadline.ts";
-import { parseEvents, parseJson } from "../../../src/ingest/parse.ts";
+import { parseEvents, parseJson, type Dropped } from "../../../src/ingest/parse.ts";
 import { receive, type Reply } from "../../../src/ingest/receive.ts";
+import { safeCode } from "../../../src/ingest/safe-code.ts";
 import { looksSigned, sameSecret, validSignature } from "../../../src/ingest/signature.ts";
 import { sendReply } from "../../../src/instagram/send.ts";
 import { startProcessing } from "../../../src/start.ts";
@@ -31,8 +32,8 @@ export async function GET(request: Request): Promise<Response> {
 export async function POST(request: Request): Promise<Response> {
   try {
     return new Response(null, { status: await within(ANSWER_WITHIN_MS, handle(request)) });
-  } catch {
-    console.error("webhook_not_saved");
+  } catch (error) {
+    console.error("webhook_not_saved", safeCode(error));
     return new Response(null, { status: 500 });
   }
 }
@@ -52,8 +53,9 @@ async function handle(request: Request): Promise<number> {
     // turn the webhook off, and then every later reel is lost.
     console.error("webhook_invalid_json");
   }
-  const events = parseEvents(json, config().IG_ACCOUNT_ID);
-  if (events.length === 0) console.warn("webhook_nothing_for_us");
+  const dropped = new Set<Dropped>();
+  const events = parseEvents(json, config().IG_ACCOUNT_ID, dropped);
+  if (events.length === 0) console.warn("webhook_nothing_for_us", [...dropped].join() || "empty");
   const { replies, complete } = await receive(events, startProcessing);
   if (replies.length > 0) after(() => sendAll(replies));
   return complete ? 200 : 500;
@@ -61,6 +63,6 @@ async function handle(request: Request): Promise<number> {
 
 async function sendAll(replies: Reply[]): Promise<void> {
   for (const { key, to, text } of replies) {
-    await sendReply(key, to, text).catch(() => console.error("reply_not_claimed"));
+    await sendReply(key, to, text).catch((error: unknown) => console.error("reply_not_sent", safeCode(error)));
   }
 }

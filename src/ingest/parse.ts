@@ -2,6 +2,8 @@ import type { IncomingEvent, IncomingItem } from "../types.ts";
 
 type Fields = Record<string, unknown>;
 type Message = { mid: string; sentAt: Date };
+/** Why something was not read, as a safe code for the log. */
+export type Dropped = "wrong_account_id" | "echo" | "no_message";
 
 const KINDS: Partial<Record<string, IncomingItem["kind"]>> = {
   ig_reel: "ig_reel", reel: "ig_reel", ig_post: "ig_post", post: "ig_post", share: "ig_post", video: "video", image: "image",
@@ -23,27 +25,34 @@ export function parseJson(text: string): unknown {
 /**
  * Turns a verified webhook body into events, in order. Never throws.
  * An `items` event with no items means "a message arrived that we cannot read", so the owner can be told.
+ * Pass `dropped` to learn why anything else was left out.
  */
-export function parseEvents(body: unknown, accountId: string): IncomingEvent[] {
+export function parseEvents(body: unknown, accountId: string, dropped = new Set<Dropped>()): IncomingEvent[] {
   return asList(asFields(body).entry).flatMap((rawEntry) => {
     const entry = asFields(rawEntry);
-    if (asId(entry.id) !== accountId) return [];
+    if (asId(entry.id) !== accountId) {
+      dropped.add("wrong_account_id");
+      return [];
+    }
     const changes = asList(entry.changes).map(asFields).filter((change) => change.field === "messages");
     return [...asList(entry.messaging), ...changes.map((change) => change.value)]
       .map((raw) => readMessaging(asFields(raw), accountId))
-      .filter((event) => event !== null);
+      .filter((event) => {
+        if (typeof event === "string") dropped.add(event);
+        return typeof event !== "string";
+      });
   });
 }
 
-function readMessaging(messaging: Fields, accountId: string): IncomingEvent | null {
+function readMessaging(messaging: Fields, accountId: string): IncomingEvent | Dropped {
   const senderId = asId(asFields(messaging.sender).id);
   const recipientId = asId(asFields(messaging.recipient).id);
   const message = asFields(messaging.message);
   const mid = asText(message.mid);
-  if (!senderId || senderId === accountId || recipientId !== accountId) return null;
+  if (senderId === accountId || message.is_echo || message.is_self || messaging.is_self) return "echo";
+  if (recipientId !== accountId) return "wrong_account_id";
   // Postgres cannot index a very long key, and a permanent error would make Meta retry it forever.
-  if (!mid || Buffer.byteLength(mid) > 1000) return null;
-  if (message.is_echo || message.is_self || messaging.is_self) return null;
+  if (!senderId || !mid || Buffer.byteLength(mid) > 1000) return "no_message";
   if (message.is_deleted) return { type: "deleted", senderId, mid };
 
   const sentAt = asDate(messaging.timestamp);
@@ -54,7 +63,7 @@ function readMessaging(messaging: Fields, accountId: string): IncomingEvent | nu
     ...readLinks(text ?? "", attachments.length, { mid, sentAt }),
   ]);
   // Meta's own note to the business about the chat. The person sent nothing.
-  if (message.admin_text && !text && attachments.length === 0) return null;
+  if (message.admin_text && !text && attachments.length === 0) return "no_message";
   const unreadable = message.is_unsupported || attachments.length > 0 || !text;
   if (items.length > 0 || unreadable) return { type: "items", senderId, items, text, mid, sentAt };
   return { type: "text", senderId, mid, text, sentAt };

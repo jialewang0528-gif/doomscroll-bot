@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { db } from "../db.ts";
 import { dm, OWNER, reel, T0 } from "./payloads.fixture.ts";
+import type { StartRun } from "./receive.ts";
 import { deliver, everyRow, fakeRunner, items, reset } from "./testkit.fixture.ts";
 
 const mocks = vi.hoisted(() => ({
@@ -8,15 +9,18 @@ const mocks = vi.hoisted(() => ({
   sendReply: vi.fn<(key: string, to: string, text: string) => Promise<void>>(),
   checkToken: vi.fn<() => Promise<void>>(),
   deleteVideo: vi.fn<(path: string) => Promise<void>>(),
+  finish: vi.fn<(itemId: string, attempt: number, ...why: unknown[]) => Promise<void>>(),
   list: vi.fn(),
 }));
 vi.mock("../start.ts", () => ({ startProcessing: mocks.startProcessing }));
 vi.mock("../instagram/send.ts", () => ({ sendReply: mocks.sendReply }));
 vi.mock("../instagram/token.ts", () => ({ checkToken: mocks.checkToken }));
 vi.mock("../media/store.ts", () => ({ deleteVideo: mocks.deleteVideo }));
+vi.mock("../../workflows/stages.ts", () => ({ finish: mocks.finish }));
 vi.mock("@vercel/blob", () => ({ list: mocks.list }));
 const { GET, maxDuration } = await import("../../app/api/daily/route.ts");
-const { deleteOrphanVideos, restartStuck, startWaiting } = await import("./daily.ts");
+const { checkAccess, deleteOrphanVideos, finishEndings, restartStuck, startWaiting: startSpaced } = await import("./daily.ts");
+const startWaiting = (start: StartRun) => startSpaced(start, 0);
 
 const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 const HOUR = 60 * 60 * 1000;
@@ -88,39 +92,48 @@ describe("waiting items", () => {
   });
 
   test("one start that hangs is given up on, so those after it still start the same day", async () => {
-    await reset({ cap: 60 });
-    for (let n = 1; n <= 60; n++) await deliver(async () => { throw new Error("crash"); }, share(n)).catch(() => {});
+    for (let n = 1; n <= 3; n++) await deliver(async () => { throw new Error("crash"); }, share(n)).catch(() => {});
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { runs, start } = fakeRunner();
     let calls = 0;
     const job = startWaiting((id, attempt) => (++calls === 1 ? new Promise(() => {}) : start(id, attempt))).catch(String);
-    while (runs.length < 49) await new Promise((resolve) => setImmediate(resolve));
+    while (calls < 1) await new Promise((resolve) => setImmediate(resolve));
     await vi.advanceTimersByTimeAsync(10_000);
     expect(await job).toContain("start_waiting_incomplete");
     vi.useRealTimers();
-    expect(runs).toHaveLength(59);
+    expect(runs).toHaveLength(2);
   });
 
-  test("a job killed halfway goes on the next day, starting only what is missing and charging nothing twice", async () => {
-    await reset({ cap: 60 });
-    for (let n = 1; n <= 70; n++) await deliver(async () => { throw new Error("crash"); }, share(n)).catch(() => {});
+  test("a job killed anywhere goes on the next day: nothing is started twice, charged twice, or skipped", async () => {
+    await reset({ cap: 4 });
+    for (let n = 1; n <= 9; n++) await deliver(async () => { throw new Error("crash"); }, share(n)).catch(() => {});
     await db().query("DELETE FROM settings");
     const { runs, start } = fakeRunner();
-    // The first group of 50 is started and one of them never answers, so the job is cut off there.
     let calls = 0;
-    void startWaiting((id, attempt) => (++calls === 7 ? new Promise(() => {}) : start(id, attempt)));
-    await vi.waitFor(() => expect(runs).toHaveLength(49), 4000);
+    void startWaiting((id, attempt) => (++calls === 3 ? new Promise(() => {}) : start(id, attempt)));
+    while (calls < 3) await new Promise((resolve) => setImmediate(resolve));
+    expect(runs).toHaveLength(2);
+    expect((await everyRow()).settings, "only what was reached is charged").toHaveLength(3);
     await startWaiting(start);
-    expect(runs).toHaveLength(60);
+    expect(runs).toHaveLength(4);
+    await db().query("UPDATE items SET status = 'ready' WHERE id::text || ':1' = ANY($1)", [runs]);
     await nextDay();
     await startWaiting(start);
-    expect(runs).toHaveLength(70);
+    expect(runs).toHaveLength(8);
+  });
+
+  test("starts are spaced out, so long videos are not all in memory at once", async () => {
+    for (let n = 1; n <= 3; n++) await deliver(async () => { throw new Error("crash"); }, share(n)).catch(() => {});
+    const at: number[] = [];
+    await startSpaced(async () => void at.push(Date.now()), 200);
+    expect(at).toHaveLength(3);
+    for (const [index, time] of at.slice(1).entries()) expect(time - at[index]!).toBeGreaterThanOrEqual(195);
   });
 
   test("old cap records are cleaned up", async () => {
     await deliver(fakeRunner().start, share(1));
     await db().query("UPDATE settings SET expires_at = now() - interval '1 hour'; UPDATE items SET status = 'ready'");
-    await restartStuck();
+    await startWaiting(fakeRunner().start);
     expect((await everyRow()).settings).toEqual([]);
   });
 });
@@ -131,7 +144,7 @@ describe("stuck items", () => {
     await deliver(start, share(1));
     await db().query("UPDATE items SET status = 'processing'");
     await age(7);
-    expect(await restartStuck()).toEqual([]);
+    await restartStuck();
     await startWaiting(start);
     const [item] = await items();
     expect(item).toMatchObject({ status: "received", attempt: 2 });
@@ -156,18 +169,18 @@ describe("stuck items", () => {
     expect(runs).toEqual([`${(await items())[0].id}:1`, `${(await items())[0].id}:2`]);
   });
 
-  test("a run that never begins ends as failed on its third attempt instead of waiting forever", async () => {
+  test("a run that never begins gets three attempts, and then an ending instead of waiting forever", async () => {
     const { runs, start } = fakeRunner();
     await deliver(start, share(1));
-    const replies = [];
-    for (let day = 0; day < 4; day++) {
+    for (let day = 0; day < 5; day++) {
       await nextDay();
-      replies.push(...await restartStuck());
+      await restartStuck();
+      await finishEndings(mocks.finish);
       await startWaiting(start);
     }
-    expect(runs).toHaveLength(3);
-    expect(await items()).toMatchObject([{ status: "failed", error_code: "internal", attempt: 3 }]);
-    expect(replies).toHaveLength(1);
+    const [item] = await items();
+    expect(runs).toEqual([1, 2, 3].map((attempt) => `${item.id}:${attempt}`));
+    expect(mocks.finish).toHaveBeenCalledWith(item.id, 3, "internal");
   });
 
   test("a run that is still working, and finished items, are left alone", async () => {
@@ -179,16 +192,65 @@ describe("stuck items", () => {
       expect(await items()).toMatchObject([{ status, attempt: 1 }]);
     }
   });
+});
 
-  test("the third dead attempt ends as failed, with a reason and one line to the owner", async () => {
-    await deliver(fakeRunner().start, share(1));
-    await db().query("UPDATE items SET status = 'processing', attempt = 3");
+describe("endings", () => {
+  const ended = (status: string, hoursAgo: number, mid: string, code: string | null = null) => db().query(
+    `INSERT INTO items (mid, attachment_index, content_key, kind, sent_at, status, attempt, error_code, updated_at)
+     VALUES ($1, 0, $1, 'ig_reel', now(), $2, 2, $3, now() - $4 * interval '1 hour')`, [mid, status, code, hoursAgo]);
+  const finished = () => mocks.finish.mock.calls.map(([itemId, attempt, known]) => [itemId, attempt, known]);
+
+  test("the workflow ends a third dead attempt, and only that", async () => {
+    for (const n of [1, 2, 3]) await deliver(fakeRunner().start, share(n));
+    await db().query("UPDATE items SET status = 'processing', attempt = CASE mid WHEN 'm1' THEN 3 ELSE 2 END");
     await age(7);
-    const [item] = await items();
-    expect(await restartStuck()).toEqual([
-      { key: `stuck:${item.id}:3`, to: OWNER, text: "I couldn't finish reading A caption. Send it again to retry." }]);
-    expect(await items()).toMatchObject([{ status: "failed", error_code: "internal", attempt: 3 }]);
-    expect(await restartStuck()).toEqual([]);
+    await db().query("UPDATE items SET attempt = 3, updated_at = now() WHERE mid = 'm3'");
+    await finishEndings(mocks.finish);
+    expect(finished()).toEqual([[(await items()).find((item) => item.mid === "m1").id, 3, "internal"]]);
+  });
+
+  test("an ending whose reply a crash swallowed is finished again, with its reason", async () => {
+    await ended("ready", 1, "lost");
+    await ended("failed", 25, "lost too", "video_too_large");
+    await ended("ready", 1, "told");
+    await ended("ready", 27, "old");
+    await db().query("INSERT INTO replies (reply_key) SELECT 'item:' || id || ':2' FROM items WHERE mid = 'told'");
+    await finishEndings(mocks.finish);
+    const byMid = Object.fromEntries((await items()).map((item) => [item.mid, item.id]));
+    expect(finished().sort()).toEqual([[byMid.lost, 2, "internal"], [byMid["lost too"], 2, "video_too_large"]].sort());
+  });
+
+  test("one that cannot be finished does not stop the others", async () => {
+    await ended("ready", 1, "a");
+    await ended("ready", 1, "b");
+    mocks.finish.mockRejectedValueOnce(new Error("meta_http_429"));
+    await expect(finishEndings(mocks.finish)).rejects.toThrow("finish_endings_incomplete");
+    expect(mocks.finish).toHaveBeenCalledTimes(2);
+    expect(errors.mock.calls).toEqual([["finish_failed", expect.any(String), "meta_http_429"]]);
+  });
+});
+
+describe("trouble with Instagram access", () => {
+  const failing = (code: string) => checkAccess(async () => { throw new Error(code); }, async (key, to, text) => {
+    await db().query("INSERT INTO replies (reply_key) VALUES ($1)", [key]);
+    await mocks.sendReply(key, to, text);
+  });
+
+  test("the owner is told once, not every day, and again after a week", async () => {
+    for (let day = 0; day < 3; day++) await expect(failing("instagram_token_expires_soon")).rejects.toThrow("instagram_token_expires_soon");
+    expect(mocks.sendReply.mock.calls).toEqual([[expect.stringMatching(/^alert:/), OWNER,
+      "My Instagram access ends within two weeks. Make a new token in the Meta App Dashboard, or I'll stop replying."]]);
+    await db().query("UPDATE replies SET reply_key = 'alert:before', claimed_at = now() - interval '8 days'");
+    await expect(failing("instagram_token_rejected")).rejects.toThrow();
+    expect(mocks.sendReply.mock.calls[1]![2]).toBe("My daily Instagram check failed. If I stop replying, make a new token in the Meta App Dashboard.");
+  });
+
+  test("a working check, a problem of our own, or nobody to tell sends nothing", async () => {
+    await checkAccess(async () => {}, mocks.sendReply);
+    await expect(failing("database_connect_timeout")).rejects.toThrow();
+    await reset({ owner: null });
+    await expect(failing("instagram_token_rejected")).rejects.toThrow("instagram_token_rejected");
+    expect(mocks.sendReply).not.toHaveBeenCalled();
   });
 });
 
@@ -238,13 +300,21 @@ describe("the daily route", () => {
     mocks.checkToken.mockReturnValue(new Promise(() => {}));
     mocks.list.mockReturnValue(new Promise(() => {}));
     const answer = run();
-    // A quarter of the allowed time, for each of the two that hang.
-    expect(maxDuration).toBe(300);
-    await vi.advanceTimersByTimeAsync(74_000);
+    await vi.advanceTimersByTimeAsync(25_000);
     while (mocks.list.mock.calls.length === 0) await new Promise((resolve) => setImmediate(resolve));
-    await vi.advanceTimersByTimeAsync(74_000);
+    await vi.advanceTimersByTimeAsync(40_000);
     expect(await (await answer).json()).toEqual({ failed: ["check_token", "delete_videos"] });
     vi.useRealTimers();
+  });
+
+  test("the jobs' time limits add up to less than the platform allows", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    await run();
+    const limits = timers.mock.calls.filter(([work]) => String(work).includes("timed_out")).map(([, ms]) => ms ?? 0);
+    vi.useRealTimers();
+    expect(limits).toHaveLength(5);
+    expect(limits.reduce((sum, ms) => sum + ms, 0)).toBeLessThan(maxDuration * 1000 - 5000);
   });
 
   test("each job failing still lets the others run, is reported, and leaks nothing", async () => {
@@ -252,15 +322,15 @@ describe("the daily route", () => {
     await db().query("INSERT INTO items (mid, attachment_index, content_key, kind, sent_at, status, attempt, updated_at) VALUES ('old', 0, 'old', 'link', now(), 'processing', 3, now() - interval '1 day')");
     videos(["reels/x/1", 5]);
     mocks.checkToken.mockRejectedValue(new Error("instagram_token_rejected"));
-    mocks.sendReply.mockRejectedValue(new Error("secret https://host/?token=abc"));
+    mocks.finish.mockRejectedValue(new Error("secret https://host/?token=abc"));
     mocks.startProcessing.mockRejectedValue(new Error("x"));
     mocks.deleteVideo.mockRejectedValue(new Error("x"));
     const response = await run();
-    expect([response.status, await response.json()]).toEqual([500, { failed: ["check_token", "restart_stuck", "start_waiting", "delete_videos"] }]);
+    expect([response.status, await response.json()]).toEqual([500, { failed: ["check_token", "finish_endings", "start_waiting", "delete_videos"] }]);
     expect(mocks.startProcessing).toHaveBeenCalledTimes(1);
     expect(mocks.deleteVideo).toHaveBeenCalledTimes(1);
     expect(errors.mock.calls).toContainEqual(["daily_check_token_failed", "instagram_token_rejected"]);
-    expect(errors.mock.calls).toContainEqual(["daily_restart_stuck_failed", "unexpected"]);
+    expect(errors.mock.calls).toContainEqual(["finish_failed", expect.any(String), "unexpected"]);
     expect(JSON.stringify(errors.mock.calls)).not.toContain("abc");
   });
 });

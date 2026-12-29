@@ -1,7 +1,9 @@
+import { readFile } from "node:fs/promises";
 import { setTimeout as wait } from "node:timers/promises";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { config } from "../config.ts";
 import { db } from "../db.ts";
+import { DAILY_HOUR_UTC, limitReply } from "./chat.ts";
 import { dm, OWNER, reel, STRANGER, T0 } from "./payloads.fixture.ts";
 import { deliver, everyRow, fakeRunner, items, reset, slowInserts } from "./testkit.fixture.ts";
 
@@ -26,10 +28,30 @@ describe("pairing", () => {
     expect(JSON.stringify(await everyRow())).not.toContain(CODE);
   });
 
-  test("anything but the exact code does nothing", async () => {
+  test.each([CODE.toUpperCase(), `${CODE[0]!.toUpperCase()}${CODE.slice(1)}`, `code: ${CODE}`, `“${CODE}”.`, `here you go ${CODE} thanks`])(
+    "a phone keyboard's version works too, and is not stored: %s", async (text) => {
+      expect(await deliver(fakeRunner().start, dm("p", { text }))).toMatchObject([{ key: "paired" }]);
+      expect(await owners()).toEqual([OWNER]);
+      expect((await everyRow()).messages).toEqual([]);
+    });
+
+  test("anything but the whole code does nothing", async () => {
     const before = await everyRow();
-    for (const text of [CODE.toUpperCase(), `${CODE}x`, CODE.slice(0, -1), `code: ${CODE}`]) await deliver(fakeRunner().start, dm("p", { text }));
+    for (const text of [`${CODE}x`, `x${CODE}`, CODE.slice(0, -1), CODE.replace("-", " "), `${"a ".repeat(200)}${CODE}`]) {
+      await deliver(fakeRunner().start, dm("p", { text }));
+    }
     expect(await everyRow()).toEqual(before);
+  });
+
+  test("a reel sent before pairing stores nothing, and the log says why nothing happened", async () => {
+    const before = await everyRow();
+    logs[1]!.mockClear();
+    await deliver(fakeRunner().start, shared("m1"));
+    expect(logs[1]!.mock.calls).toEqual([["webhook_not_paired"]]);
+    expect(await everyRow()).toEqual(before);
+    await reset();
+    await deliver(fakeRunner().start, dm("m1", { attachments: [reel("1")] }, { from: STRANGER }));
+    expect(logs[1]!.mock.calls.at(-1)).toEqual(["webhook_not_from_owner"]);
   });
 
   test("when many people race with the code, one wins and only the winner hears back", async () => {
@@ -107,7 +129,7 @@ describe("a crash between commit and start", () => {
   test("before the start: the delivery fails, the item is kept, and redelivery starts it", async () => {
     await expect(deliver(crash, shared("m1"))).rejects.toThrow("receive_incomplete");
     expect(await items()).toMatchObject([{ status: "received", attempt: 1 }]);
-    expect(logs[2]!.mock.calls).toContainEqual(["start_failed", (await items())[0].id]);
+    expect(logs[2]!.mock.calls).toContainEqual(["start_failed", (await items())[0].id, "crash"]);
     const { runs, start } = fakeRunner();
     await deliver(start, shared("m1"));
     expect(runs).toHaveLength(1);
@@ -172,7 +194,7 @@ describe("the same reel again", () => {
     const again = await deliver(start, shared("m2", "1", T0 + 1000));
     const [item] = await items();
     expect(again).toEqual([{ key: `already:m2:${item.id}`, to: OWNER, text: "Already saved: Cool repo. Ask Claude about it." }]);
-    expect(await deliver(start, shared("m2", "1", T0 + 1000))).toEqual(again);
+    expect(await deliver(start, shared("m2", "1", T0 + 1000)), "delivered again").toEqual([]);
     expect(runs).toHaveLength(1);
   });
 
@@ -217,11 +239,11 @@ describe("the same reel again", () => {
 
   test("failed twice: a late redelivery of a copy in between starts nothing", async () => {
     const { runs, start } = fakeRunner();
-    await deliver(start, shared("m1"));
+    await deliver(start, shared("m1"), shared("m2", "1", T0 + 2000));
     await finish("failed");
     await deliver(start, shared("m3", "1", T0 + 3000));
     await finish("failed");
-    await deliver(start, shared("m2", "1", T0 + 2000));
+    await deliver(start, shared("m2", "1", T0 + 2000), shared("m1"));
     expect(runs).toHaveLength(2);
   });
 
@@ -234,7 +256,7 @@ describe("the same reel again", () => {
       { text: "Already saved, but only from its caption: Half. Send a screen recording for the rest." }]);
     expect(runs).toHaveLength(3);
     const byMid = Object.fromEntries((await items()).map(({ mid, status, attempt }) => [mid, `${status} ${attempt}`]));
-    expect(byMid).toEqual({ l1: "ready 1", m2: "received 2" });
+    expect(byMid).toEqual({ l2: "ready 1", m2: "received 2" });
   });
 
   test("a stranger's caption cannot put a link, a mention, or half an emoji into a reply", async () => {
@@ -253,6 +275,76 @@ describe("the same reel again", () => {
     expect(await items()).toMatchObject([{ mid: "m2" }]);
     await deliver(start, unsent("m2"));
     expect(await items()).toEqual([]);
+  });
+});
+
+describe("every copy of a reel counts", () => {
+  const sentAt = async () => (await items()).map((item) => [item.mid, item.sent_at.getTime() - T0]);
+
+  test.each(["received", "processing", "ready", "failed"])("sent twice while %s, then the first is unsent: the reel stays until the second goes too", async (status) => {
+    const { start } = fakeRunner();
+    await deliver(start, shared("m1"));
+    await finish(status);
+    await deliver(start, shared("m2", "1", T0 + 1000));
+    await deliver(start, unsent("m1"));
+    expect(await sentAt()).toEqual([["m2", 1000]]);
+    await deliver(start, unsent("m2"));
+    expect(await items()).toEqual([]);
+  });
+
+  test("it sits at its newest copy, and falls back when that one is unsent", async () => {
+    const { runs, start } = fakeRunner();
+    await deliver(start, shared("m2", "1", T0 + 2000), shared("m1"), shared("m3", "1", T0 + 3000));
+    expect(await sentAt()).toEqual([["m3", 3000]]);
+    await deliver(start, unsent("m3"));
+    expect(await sentAt()).toEqual([["m2", 2000]]);
+    await deliver(start, unsent("m1"));
+    expect(await sentAt()).toEqual([["m2", 2000]]);
+    expect(runs).toHaveLength(1);
+  });
+
+  test("a redelivery whose media id now belongs to another, failed item is quietly accepted", async () => {
+    const { start } = fakeRunner();
+    const unnamed = dm("m2", { attachments: [{ type: "ig_post", payload: { title: "x", url: "https://scontent.cdninstagram.com/a.mp4" } }] }, { at: T0 + 1000 });
+    await deliver(start, shared("m1", "9"));
+    await finish("failed");
+    await deliver(start, unnamed);
+    const before = await everyRow();
+    for (let round = 0; round < 3; round++) await deliver(start, shared("m2", "9", T0 + 1000));
+    expect(await everyRow()).toEqual(before);
+  });
+});
+
+describe("answers to typed messages", () => {
+  const say = (mid: string, text: string, at = T0) => deliver(fakeRunner().start, dm(mid, { text }, { at }));
+
+  test("a question is pointed to Claude, once a day", async () => {
+    const first = await say("q1", "what was that budget app called?");
+    expect(first).toEqual([{ key: "ask:2025-12-29", to: OWNER, text: "Ask Claude about your saved reels. I only save them." }]);
+    expect((await say("q2", "find the ramen place from tuesday"))[0]!.key).toBe(first[0]!.key);
+    expect((await say("q3", "which one was it?", T0 + 86_400_000))[0]!.key).toBe("ask:2025-12-30");
+  });
+
+  test("small talk, notes, and links to anything but videos stay silent", async () => {
+    for (const text of ["thanks", "try this at the gym friday", "how cool", "https://example.com/?q=1", "github.com/acme/tool", "what a day"]) {
+      expect(await say(text, text), text).toEqual([]);
+    }
+  });
+
+  test("a question typed with a reel is a note, whichever arrives first", async () => {
+    const { start } = fakeRunner();
+    await deliver(start, shared("m1"));
+    expect(await say("q1", "would this work for the econ deck?", T0 + 90_000)).toEqual([]);
+    expect(await deliver(start, dm("q2", { text: "is this real?" }, { at: T0 + 500_000 }), shared("m2", "2", T0 + 560_000))).toEqual([]);
+    expect(await say("q3", "is this real?", T0 + 700_000)).toHaveLength(1);
+  });
+
+  test("a link we cannot read says what works instead, and a pasted reel link is still saved", async () => {
+    for (const [n, link] of ["https://www.instagram.com/share/reel/BAabc123xyz", "look https://www.tiktok.com/@a/video/73", "vm.tiktok.com/ZM1/", "https://youtu.be/abc?t=1"].entries()) {
+      expect(await say(`l${n}`, link), link).toEqual([{ key: `link:l${n}`, to: OWNER, text: "I can't open links. Share the reel itself from Instagram and I'll read it." }]);
+    }
+    expect(await say("p", "https://www.instagram.com/reel/DXyZ12345ab/?igsh=abc")).toEqual([]);
+    expect(await items()).toMatchObject([{ kind: "link", content_key: "ig:DXyZ12345ab" }]);
   });
 });
 
@@ -340,15 +432,26 @@ describe("the daily cap", () => {
     expect(runs).toHaveLength(3);
     expect(await items()).toHaveLength(12);
     expect((await items()).every((item) => item.status === "received")).toBe(true);
-    expect(replies.flat().map((reply) => reply.key.split(":")[0])).toEqual(Array(9).fill("queued"));
+    expect(replies.flat().map((reply) => reply.key.split(":")[0])).toEqual(Array(9).fill("limit"));
+  });
+
+  test("the reply names the hour and day when reading resumes, which is when the daily job runs", async () => {
+    const { crons } = JSON.parse(await readFile(new URL("../../vercel.json", import.meta.url), "utf8"));
+    expect(crons).toEqual([{ path: "/api/daily", schedule: `0 ${DAILY_HOUR_UTC} * * *` }]);
+    expect(limitReply(new Date("2026-12-29T18:00:00Z"))).toBe(
+      "Saved, but I've hit today's limit. I'll start reading again after 8 PM Tuesday (New York time). No need to resend.");
+    expect(limitReply(new Date("2026-12-30T00:30:00Z"))).toContain("after 8 PM Tuesday");
+    expect(limitReply(new Date("2026-12-30T01:00:00Z"))).toContain("after 8 PM Wednesday");
+    expect(limitReply(new Date("2026-07-01T18:00:00Z"))).toContain("after 9 PM Wednesday");
   });
 
   test("one message over the cap gets one reply, with the same key when redelivered", async () => {
     await reset({ cap: 1 });
     const { runs, start } = fakeRunner();
     const message = dm("m1", { attachments: [reel("1"), reel("2"), reel("3")] });
-    expect(await deliver(start, message)).toMatchObject([{ key: "queued:m1" }]);
-    expect(await deliver(start, message)).toMatchObject([{ key: "queued:m1" }]);
+    const today = new Date().toISOString().slice(0, 10);
+    expect(await deliver(start, message)).toMatchObject([{ key: `limit:${today}` }]);
+    expect(await deliver(start, message)).toMatchObject([{ key: `limit:${today}` }]);
     expect(runs).toHaveLength(1);
   });
 
@@ -359,7 +462,7 @@ describe("the daily cap", () => {
     await deliver(start, shared("m1"), shared("m2", "2"));
     expect(runs).toHaveLength(2);
     config().DAILY_ITEM_CAP = 1;
-    expect(await deliver(start, shared("m3", "3"))).toMatchObject([{ key: "queued:m3" }]);
+    expect(await deliver(start, shared("m3", "3"))).toMatchObject([{ key: expect.stringMatching(/^limit:/) }]);
   });
 
   test("retries count, and unsending gives no room back", async () => {
@@ -369,7 +472,7 @@ describe("the daily cap", () => {
     await finish("failed");
     await deliver(start, shared("m2", "1", T0 + 1));
     await deliver(start, unsent("m2"));
-    expect(await deliver(start, shared("m3", "3"))).toMatchObject([{ key: "queued:m3" }]);
+    expect(await deliver(start, shared("m3", "3"))).toMatchObject([{ key: expect.stringMatching(/^limit:/) }]);
     expect(runs).toHaveLength(2);
   });
 });

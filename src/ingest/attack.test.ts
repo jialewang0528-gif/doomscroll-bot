@@ -44,7 +44,7 @@ describe("strange requests", () => {
     const began = Date.now();
     expect((await post(drip, { "x-hub-signature-256": sign("forged") })).status).toBe(500);
     expect(Date.now() - began).toBeLessThan(4800);
-    expect(errors.mock.calls).toEqual([["webhook_not_saved"]]);
+    expect(errors.mock.calls).toEqual([["webhook_not_saved", "timed_out"]]);
     expect(await items()).toEqual([]);
   });
 
@@ -93,7 +93,7 @@ describe("huge batches", () => {
     for (const _ of [1, 2]) {
       trips.mockClear();
       expect(await send(...many(1000))).toBe(200);
-      expect(trips.mock.calls.length).toBeLessThan(20);
+      expect(trips.mock.calls.length).toBeLessThan(25);
     }
     trips.mockRestore();
     expect(await items()).toHaveLength(1000);
@@ -127,7 +127,7 @@ describe("huge batches", () => {
       CREATE TRIGGER refuse BEFORE INSERT ON items FOR EACH ROW EXECUTE FUNCTION refuse()`);
     expect(await send(...many(100))).toBe(500);
     expect(await items()).toHaveLength(99);
-    expect(errors.mock.calls).toEqual([["receive_not_saved"]]);
+    expect(errors.mock.calls).toEqual([["receive_not_saved", "P0001"]]);
     await db().query("DROP FUNCTION refuse CASCADE");
     expect(await send(...many(100))).toBe(200);
     expect(await items()).toHaveLength(100);

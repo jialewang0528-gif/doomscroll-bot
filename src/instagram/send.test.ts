@@ -60,11 +60,34 @@ test.each([
   for (const secret of [TOKEN, "Private words", "42"]) expect(JSON.stringify(errors.mock.calls)).not.toContain(secret);
 });
 
-test("with no usable token nothing is sent and the reply is marked rejected", async () => {
+test("without a usable token nothing is sent or claimed, so the same reply goes out once there is one", async () => {
   await db().query("UPDATE settings SET value = 'garbage'");
-  await sendReply("k", "42", "Saved");
+  await sendReply("k", "42", "Paired");
+  await db().query("DELETE FROM settings");
+  await sendReply("k", "42", "Paired");
+  expect(errors.mock.calls).toEqual([["reply_without_token", "setting_unreadable"], ["reply_without_token", "instagram_token_missing"]]);
   expect(network).not.toHaveBeenCalled();
-  expect(await outcome("k")).toBe("rejected");
+  expect(await outcome("k")).toBeUndefined();
+  await saveToken(TOKEN, null);
+  await sendReply("k", "42", "Paired");
+  expect(await outcome("k")).toBe("sent");
+});
+
+test("a database blip while reading the token throws and claims nothing, so a second try sends it", async () => {
+  await db().query("ALTER TABLE settings RENAME TO hidden");
+  await expect(sendReply("k", "42", "Saved")).rejects.toThrow().finally(() => db().query("ALTER TABLE hidden RENAME TO settings"));
+  await sendReply("k", "42", "Saved");
+  expect(network).toHaveBeenCalledTimes(1);
+  expect(await outcome("k")).toBe("sent");
+});
+
+test("a 429 means nothing was sent: it throws a retryable failure, and the next try sends it once", async () => {
+  network.mockImplementationOnce(async () => new Response(TOKEN, { status: 429 }));
+  await expect(sendReply("k", "42", "Saved")).rejects.toMatchObject({ message: "meta_http_429", retry: "wait" });
+  await sendReply("k", "42", "Saved");
+  await sendReply("k", "42", "Saved");
+  expect(network).toHaveBeenCalledTimes(2);
+  expect(await outcome("k")).toBe("sent");
 });
 
 test("a sent reply whose outcome cannot be stored is not an error, and is not sent again", async () => {

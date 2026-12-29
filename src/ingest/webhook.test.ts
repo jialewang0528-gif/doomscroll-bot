@@ -117,7 +117,32 @@ test("replies go out after the answer, and a reply problem never turns into a re
 test("a delivery for some other account is answered and noted, because it means our account id is wrong", async () => {
   const body = JSON.stringify(delivery(dm("m1", { text: "hi" }))).replaceAll(ACCOUNT, "1");
   expect((await post(body, sign(body))).status).toBe(200);
-  expect(logs[1]!.mock.calls).toContainEqual(["webhook_nothing_for_us"]);
+  expect(logs[1]!.mock.calls).toContainEqual(["webhook_nothing_for_us", "wrong_account_id"]);
+});
+
+test("whatever else is left out is named by a safe code too", async () => {
+  const other = { ...dm("m1", { text: "hi" }), recipient: { id: "1" } };
+  const cases: [string, unknown[]][] = [
+    ["echo", [dm("m1", { text: "hi", is_echo: true })]], ["no_message", [{ ...dm("m1", {}), message: undefined, read: { mid: "m" } }]],
+    ["wrong_account_id", [other]], ["echo,wrong_account_id", [dm("m1", { is_echo: true }), other]], ["empty", []],
+  ];
+  for (const [reason, messaging] of cases) {
+    logs[1]!.mockClear();
+    expect((await send(...messaging)).status).toBe(200);
+    expect(logs[1]!.mock.calls).toEqual([["webhook_nothing_for_us", reason]]);
+  }
+});
+
+test("a missing setting is named in the log, without its value", async () => {
+  vi.resetModules();
+  const key = process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_API_KEY;
+  const fresh = await import("../../app/api/instagram/route.ts");
+  const body = JSON.stringify(delivery(dm("m1", { text: "hi" })));
+  const request = new Request(URL_, { method: "POST", body, headers: { "x-hub-signature-256": sign(body) } });
+  expect((await fresh.POST(request)).status).toBe(500);
+  process.env.GEMINI_API_KEY = key;
+  expect(logs[2]!.mock.calls.at(-1)).toEqual(["webhook_not_saved", "Missing or invalid settings: GEMINI_API_KEY"]);
 });
 
 test("the platform leaves room to send replies after the answer", () => expect(maxDuration).toBe(60));
