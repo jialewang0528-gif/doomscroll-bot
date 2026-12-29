@@ -54,7 +54,7 @@ The first sender with the exact code becomes the owner, in one atomic insert. Af
 - `item_messages`: mid + attachment_index (unique), item, sent_at. Every message that carried the item, so a reel sent twice survives one unsend.
 - `items`: id, mid + attachment_index (unique), content_key (unique), kind, source_url, caption, sent_at,
   status (`received` `processing` `ready` `failed`), partial, blob_path, analysis, research, error_code.
-- `replies`: reply_key (unique), outcome. A row is claimed before each DM is sent.
+- `replies`: reply_key (unique), outcome. Final replies are keyed by item and `round`, which goes up only when the owner sends the reel again. A row is claimed before each DM is sent.
 - `deleted_mids`: mid. Makes an unsend win over a late delivery.
 - `settings`: the Instagram token, encrypted with AES-256-GCM, and its expiry.
 
@@ -77,7 +77,9 @@ better than a double one, and the item is still visible in Claude.
 Auth: a 256-bit random key in the `Authorization` header. The server holds only its SHA-256 and compares in constant time.
 
 ## Daily job
-Check the Instagram token still works, and renew it if it has an expiry, restart stuck items, run items held by the cap, delete leftover videos.
+Check that the Instagram token still works, and warn the owner by DM while it still can if the token expires within two weeks.
+Restart stuck items, give an ending to items that died three times, send replies a crash swallowed, run items held by the cap,
+delete leftover videos. The token is not renewed by itself: Meta does not clearly document how, so make it non-expiring at setup.
 
 ## Honest limits
 - Meta can drop a delivery before it reaches us. If that happens there is no reply, which is the owner's signal.
