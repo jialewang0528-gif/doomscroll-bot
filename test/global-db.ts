@@ -25,6 +25,8 @@ export default async function setup(project: TestProject) {
   const server = new EmbeddedPostgres({
     databaseDir: join(dir, "data"), user: "test", password: "test", port, persistent: false,
     onLog: () => {}, onError: () => {},
+    // Otherwise the encoding comes from the shell, and text would not behave as it does in production.
+    initdbFlags: ["--encoding=UTF8", "--locale-provider=builtin", "--locale=C.UTF-8"],
   });
   await server.initialise();
   await server.start();

@@ -31,3 +31,8 @@ test("a connection killed mid-transaction rejects, and the pool still works", as
   })).rejects.toThrow();
   expect((await db().query("SELECT 1 FROM deleted_mids")).rowCount).toBe(0);
 });
+
+test("the test database counts characters like production, not bytes", async () => {
+  const { rows } = await db().query("SELECT current_setting('server_encoding') AS encoding, length('火锅🔥') AS length");
+  expect(rows[0]).toEqual({ encoding: "UTF8", length: 3 });
+});
