@@ -124,7 +124,7 @@ export function createWorld() {
 
 export async function resetDatabase(): Promise<void> {
   Object.assign(process.env, { BLOB_READ_WRITE_TOKEN: "vercel_blob_rw_teststore_fake", VERCEL_BLOB_RETRIES: "0", STAGE_RETRY_DELAY_MS: "0" });
-  await db().query("TRUNCATE items, replies, owner, settings");
+  await db().query("TRUNCATE items, item_messages, replies, owner, settings");
   await db().query("INSERT INTO owner (sender_id) VALUES ($1)", [OWNER_ID]);
   await saveToken("test-instagram-token-value", null);
 }
