@@ -1,18 +1,17 @@
 # Doomscroll Bot: spec
 
 ## The one test that matters
-Michael is watching a reel in the Instagram app. He taps share, taps this account the way he would tap a friend, and sends.
-He does nothing else. The account DMs back one line. He opens Claude on any device, asks about it, and Claude knows
-what was said, what was on screen, what the caption said, which repo or tool it was, and any message he typed with it.
+The owner is watching a reel in the Instagram app. They tap share, tap this account the way they would tap a friend, and send.
+They do nothing else. The account DMs back one line. They open Claude on any device, ask about it, and Claude knows
+what was said, what was on screen, what the caption said, which repo or tool it was, and any message they typed with it.
 
-If any step needs a copied link, another app, or his Mac to be awake, the build has failed.
+If any step needs a copied link, another app, or a computer of theirs to be awake, the build has failed.
 
-## Decisions (Michael, 2026-12-29)
-- Only Michael can use it. Every other sender is ignored and none of their content is stored.
-- Each reel is fully read AND researched before he opens Claude.
+## Decisions
+- One owner per copy. Nobody else can use it. Every other sender is ignored and none of their content is stored.
+- Each reel is fully read AND researched before the owner opens Claude.
 - Everything runs in the cloud.
 - The account replies with one short confirmation, or one clear failure line. If reading is slow, it says so once first.
-- The Instagram account is `doomscrollrz`.
 - Official Meta API only. No Instagram password, private API, or scraping, ever.
 
 ## Flow
@@ -30,28 +29,28 @@ If any step needs a copied link, another app, or his Mac to be awake, the build 
 - I6 **Always an ending.** Every item reaches `ready` or `failed` with a reason. A partial result (caption only) is saved and says it is partial.
 - I7 **MCP is private and read-only.** No valid key, no response body beyond 401. No tool writes, deletes, or sends.
 - I8 **Secrets never appear** in logs, errors, MCP output, or git. Missing config stops the app at startup.
-- I9 **Unsend means delete.** If Michael unsends a DM, its messages are deleted, even if the unsend arrives first. The item and video go when no copy of that reel is left in the chat.
+- I9 **Unsend means delete.** If the owner unsends a DM, its messages are deleted, even if the unsend arrives first. The item and video go when no copy of that reel is left in the chat.
 - I10 **Cost is capped.** A daily item cap and per-video size cap. Over the cap, items are saved and wait. They are not dropped.
 
 ## Unknown until a real DM is recorded
 Reports disagree on whether `payload.url` for `ig_reel` is an mp4 on Meta's CDN or an instagram.com page.
 - Parse both. Branch on the host and the response's content type, never on an assumption.
 - If it is only a page link: do NOT scrape. Save the caption, research from it, and mark the item partial.
-- The first real payload is recorded, scrubbed, and becomes a test fixture. Depth promised to Michael is confirmed only then.
+- The first real payload is recorded, scrubbed, and becomes a test fixture. How much of a reel can be read is confirmed only then.
 
 ## Which Meta API
 Instagram API with **Unified Login** (`graph.facebook.com`, `instagram_basic` + `instagram_manage_messages`).
 Meta no longer lets new apps use the older Instagram Login setup. Standard Access is enough because the app only serves an account
-Michael owns. Both `doomscrollrz` and his main account must be accepted Instagram Testers, the app must be published, and
+the person running it owns. Both the bot's account and the owner's main account must be accepted Instagram Testers, the app must be published, and
 "Allow access to messages" must be on in the Instagram app. If any of these is missing, Meta sends nothing and shows no error.
 
 ## Owner pairing
-Meta gives each sender an app-scoped ID that is not known in advance. Michael DMs a one-time code (`PAIRING_CODE`).
+Meta gives each sender an app-scoped ID that is not known in advance. The owner DMs a one-time code (`PAIRING_CODE`).
 The first sender with the exact code becomes the owner, in one atomic insert. After that the code does nothing.
 
 ## Data
 - `owner`: one row at most. sender_id, paired_at.
-- `messages`: mid (unique), text, sent_at. Text Michael typed. Joined at read time to the one nearest reel sent within 2 minutes of it.
+- `messages`: mid (unique), text, sent_at. Text the owner typed. Joined at read time to the one nearest reel sent within 2 minutes of it.
 - `item_messages`: mid + attachment_index (unique), item, sent_at. Every message that carried the item, so a reel sent twice survives one unsend.
 - `items`: id, mid + attachment_index (unique), content_key (unique), kind, source_url, caption, sent_at,
   status (`received` `processing` `ready` `failed`), partial, blob_path, analysis, research, error_code.
@@ -72,7 +71,7 @@ better than a double one, and the item is still visible in Claude.
 
 ## MCP tools (all read-only)
 - `reels_list`: newest first, filter by status and date, paginated.
-- `reels_search`: full-text over speech, on-screen text, caption, tools, and his messages.
+- `reels_search`: full-text over speech, on-screen text, caption, tools, and the owner's messages.
 - `reels_get`: everything about one reel.
 
 Auth: a 256-bit random key in the `Authorization` header. The server holds only its SHA-256 and compares in constant time.
@@ -81,7 +80,7 @@ Auth: a 256-bit random key in the `Authorization` header. The server holds only 
 Check the Instagram token still works, and renew it if it has an expiry, restart stuck items, run items held by the cap, delete leftover videos.
 
 ## Honest limits
-- Meta can drop a delivery before it reaches us. If that happens there is no reply, which is his signal.
+- Meta can drop a delivery before it reaches us. If that happens there is no reply, which is the owner's signal.
 - After about an hour of continuous failure Meta unsubscribes the webhook, and it must be turned back on.
 - Group chats, disappearing media, and reels the creator blocked from sharing do not work. Pasted links are saved but cannot be read.
 - Editing a DM after sending it changes nothing here.

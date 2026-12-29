@@ -51,5 +51,7 @@
   },
   "overrides": {
     "minimatch": "^11.0.8"
-  }
+  },
+  "license": "MIT",
+  "description": "DM a reel to an Instagram account and Claude can read it"
 }
