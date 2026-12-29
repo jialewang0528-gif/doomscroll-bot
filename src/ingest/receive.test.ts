@@ -420,6 +420,14 @@ describe("answers to typed messages", () => {
     expect(await deliver(start, dm("q4", { text: "is this one real?" }, { at: T0 + 710_000 }), dm("q5", { text: "and what about this?" }, { at: T0 + 565_000 }))).toHaveLength(1);
   });
 
+  test("words with a link in them are a note near a reel, but a bare link there still gets the line", async () => {
+    await deliver(fakeRunner().start, shared("m1"));
+    expect(await say("n1", "compare with github.com/acme/tool", T0 + 5000)).toEqual([]);
+    expect(await say("n2", "Next.js/React at work", T0 + 6000)).toEqual([]);
+    expect(await say("n3", "https://www.tiktok.com/@a/video/73", T0 + 7000)).toMatchObject([{ key: "link:n3" }]);
+    expect(await say("n4", "compare with github.com/acme/tool", T0 + 500_000)).toMatchObject([{ key: "link:n4" }]);
+  });
+
   test("any link we cannot read gets one line, and a pasted reel link is saved instead", async () => {
     const links = ["https://www.instagram.com/share/reel/BAabc123xyz", "look https://www.tiktok.com/@a/video/73", "vm.tiktok.com/ZM1/", "https://youtu.be/abc?t=1",
       "x.com/someone/status/1", "https://www.reddit.com/r/nyc", "github.com/acme/tool", "instagram.com/michael", "www.example.com", "is this legit? https://a.example"];

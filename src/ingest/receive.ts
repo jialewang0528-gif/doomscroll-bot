@@ -95,18 +95,22 @@ async function save(client: pg.PoolClient, events: IncomingEvent[]): Promise<Sav
 /**
  * Silence looks broken after a link, or after a sentence that belongs to no reel. The line fits notes and questions
  * alike, because telling them apart goes wrong in every language, and it is sent at most once an hour.
+ * Words sent near a reel are a note, also when there is a link in them.
  */
 async function answerTexts(client: pg.PoolClient, texts: TextEvent[]): Promise<Line[]> {
-  const links = texts.filter((event) => hasLink(event.text)).map((event) => (
+  const { rows } = await client.query<{ place: number; told: boolean }>(
+    `SELECT said.place::int - 1 AS place,
+       EXISTS (SELECT 1 FROM replies WHERE starts_with(reply_key, 'note:') AND claimed_at > now() - interval '1 hour') AS told
+     FROM unnest($1::timestamptz[]) WITH ORDINALITY AS said (at, place)
+     WHERE NOT EXISTS (SELECT 1 FROM item_messages WHERE sent_at BETWEEN said.at - interval '2 minutes' AND said.at + interval '2 minutes')`,
+    [texts.map((event) => event.sentAt)]);
+  const alone = new Set(rows.map(({ place }) => texts[place]!));
+  const links = texts.filter((event) => hasLink(event.text) && (alone.has(event) || event.text.split(/\s+/).every(hasLink))).map((event) => (
     { key: `link:${event.mid}`, text: "I can only read reels and posts shared inside Instagram." }));
-  const sentences = texts.filter((event) => !hasLink(event.text) && isMoreThanSmallTalk(event.text));
-  const { rows } = await client.query<{ hour: string }>(
-    `SELECT to_char(min(said.at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24') AS hour FROM unnest($1::timestamptz[]) AS said (at)
-     WHERE NOT EXISTS (SELECT 1 FROM item_messages WHERE sent_at BETWEEN said.at - interval '2 minutes' AND said.at + interval '2 minutes')
-       AND NOT EXISTS (SELECT 1 FROM replies WHERE starts_with(reply_key, 'note:') AND claimed_at > now() - interval '1 hour')
-     HAVING count(*) > 0`, [sentences.map((event) => event.sentAt)]);
-  return [...links, ...rows.map(({ hour }) => (
-    { key: `note:${hour}`, text: "I only save reels. Ask Claude about them, or add a note within 2 minutes of sending one." }))];
+  const sentences = [...alone].filter((event) => !hasLink(event.text) && isMoreThanSmallTalk(event.text));
+  if (sentences.length === 0 || rows[0]?.told) return links;
+  const first = new Date(Math.min(...sentences.map((event) => event.sentAt.getTime())));
+  return [...links, { key: `note:${first.toISOString().slice(0, 13)}`, text: "I only save reels. Ask Claude about them, or add a note within 2 minutes of sending one." }];
 }
 
 /** Tries every run, whatever happens to the others. Repeating a start is safe, so an unclear one counts as failed. */
