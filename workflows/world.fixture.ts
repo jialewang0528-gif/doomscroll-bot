@@ -41,7 +41,7 @@ export function createWorld() {
     effects: 0,
   };
 
-  function answer(url: URL, init: RequestInit | undefined): Response {
+  async function answer(url: URL, init: RequestInit | undefined): Promise<Response> {
     const body = typeof init?.body === "string" ? init.body : "";
     if (url.hostname === "generativelanguage.googleapis.com") world.asks.push(body);
     const replaced = world.override(url, body);
@@ -70,10 +70,10 @@ export function createWorld() {
     throw new Error(`Unexpected request to ${url.host}`);
   }
 
-  function blobApi(url: URL, init: RequestInit | undefined): Response {
+  async function blobApi(url: URL, init: RequestInit | undefined): Promise<Response> {
     if (init?.method === "PUT") {
       const pathname = url.searchParams.get("pathname")!;
-      world.blobs.set(pathname, Buffer.from(init.body as Buffer));
+      world.blobs.set(pathname, Buffer.from(await new Response(init.body ?? null).arrayBuffer()));
       return Response.json({ url: "u", downloadUrl: "d", pathname, contentType: "video/mp4", contentDisposition: "", etag: "e" });
     }
     for (const path of (JSON.parse(String(init?.body)) as { urls: string[] }).urls) world.blobs.delete(path);

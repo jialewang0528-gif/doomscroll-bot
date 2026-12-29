@@ -9,6 +9,8 @@ export const GEMINI_MODEL = "gemini-3.8-flash";
 const API = "https://generativelanguage.googleapis.com";
 /** Google's pages give 20 MB and 100 MB as the inline limit. Base64 adds a third, so this stays under the lower one. */
 const INLINE_MAX_BYTES = 14 * 1024 * 1024;
+/** Google takes parts in multiples of 256 KB. */
+const PART_BYTES = 8 * 1024 * 1024;
 const BLOCKED = ["safety", "jailbreak", "language", "prohibited_content", "spii", "blocklist", "content_blocked"];
 
 type Content = { type: "text"; text: string } | ({ type: "video" | "image"; mime_type: string } & Record<string, unknown>);
@@ -202,16 +204,24 @@ async function upload(bytes: Buffer, type: string, signal: AbortSignal, fetchFn:
   if (!started.ok) throw await errorFrom(started);
   const target = started.headers.get("x-goog-upload-url");
   if (!target?.startsWith(`${API}/`)) throw new Failure("gemini_bad_upload_url", "again");
-  const finished = await fetchFn(target, {
-    method: "POST",
-    redirect: "error",
-    signal,
-    headers: { "x-goog-upload-offset": "0", "x-goog-upload-command": "upload, finalize" },
-    body: new Uint8Array(bytes),
-  });
-  if (!finished.ok) throw await errorFrom(finished);
-  const body = z.object({ file: z.unknown() }).safeParse(await finished.json().catch(() => null));
-  return fileFrom(body.data?.file);
+  // In parts, because fetch copies each body, and a second copy of a whole video is too much for this server.
+  for (let from = 0; ; from += PART_BYTES) {
+    const last = from + PART_BYTES >= bytes.length;
+    const sent = await fetchFn(target, {
+      method: "POST",
+      redirect: "error",
+      signal,
+      headers: { "x-goog-upload-offset": String(from), "x-goog-upload-command": last ? "upload, finalize" : "upload" },
+      body: new Uint8Array(bytes.subarray(from, from + PART_BYTES)),
+    });
+    if (!sent.ok) throw await errorFrom(sent);
+    if (!last) {
+      await sent.body?.cancel();
+      continue;
+    }
+    const body = z.object({ file: z.unknown() }).safeParse(await sent.json().catch(() => null));
+    return fileFrom(body.data?.file);
+  }
 }
 
 async function waitUntilActive(file: UploadedFile, signal: AbortSignal, fetchFn: typeof fetch, pollMs: number): Promise<void> {

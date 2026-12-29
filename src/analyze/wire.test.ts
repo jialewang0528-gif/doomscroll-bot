@@ -72,7 +72,7 @@ describe("the rules given to the model", () => {
 });
 
 describe("uploading a large video", () => {
-  const big = { bytes: Buffer.alloc(15 * 1024 * 1024, 7), type: "video/mp4" as const };
+  const big = { bytes: Buffer.alloc(15 * 1024 * 1024, "0123456"), type: "video/mp4" as const };
   const file = { name: "files/f1", uri: `${API}/v1beta/files/f1`, state: "PROCESSING" };
   type Step = "start" | "send" | "poll" | "ask" | "remove";
   function google(broken: Partial<Record<Step, () => Response>> = {}, polls = 1) {
@@ -93,8 +93,8 @@ describe("uploading a large video", () => {
   test("follows Google's resumable protocol", async () => {
     const { fetchFn, steps } = google();
     await readMedia(big, null, { fetchFn, pollMs: 1 });
-    expect(steps).toEqual(["start", "send", "poll", "ask", "remove"]);
-    const [start, send, poll, , remove] = fetchFn.mock.calls;
+    expect(steps).toEqual(["start", "send", "send", "poll", "ask", "remove"]);
+    const [start, send, end, poll, , remove] = fetchFn.mock.calls;
     expect(start![1]).toMatchObject({
       method: "POST", redirect: "error", signal: expect.any(AbortSignal), body: '{"file":{"display_name":"reel"}}',
       headers: {
@@ -102,10 +102,12 @@ describe("uploading a large video", () => {
         "x-goog-upload-header-content-length": String(big.bytes.length), "x-goog-upload-header-content-type": "video/mp4",
       },
     });
-    expect(send![1]).toMatchObject({ method: "POST", redirect: "error", signal: expect.any(AbortSignal), headers: { "x-goog-upload-offset": "0", "x-goog-upload-command": "upload, finalize" } });
+    const part = { method: "POST", redirect: "error", signal: expect.any(AbortSignal) };
+    expect(send![1]).toMatchObject({ ...part, headers: { "x-goog-upload-offset": "0", "x-goog-upload-command": "upload" } });
+    expect(end![1]).toMatchObject({ ...part, headers: { "x-goog-upload-offset": String(8 * 1024 * 1024), "x-goog-upload-command": "upload, finalize" } });
     // The session address already carries the permission, so the key is not sent there.
     expect(JSON.stringify(send![1]!.headers)).not.toContain(KEY);
-    expect(Buffer.compare(Buffer.from(send![1]!.body as Uint8Array<ArrayBuffer>), big.bytes)).toBe(0);
+    expect(Buffer.compare(Buffer.concat([send, end].map((call) => call![1]!.body as Uint8Array)), big.bytes)).toBe(0);
     for (const call of [poll, remove]) expect(call![1]).toMatchObject({ redirect: "error", headers: { "x-goog-api-key": KEY } });
   });
 

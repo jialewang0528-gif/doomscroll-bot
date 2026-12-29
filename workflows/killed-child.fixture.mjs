@@ -25,7 +25,7 @@ globalThis.fetch = (input, init) => {
   if (url.startsWith(PARENT)) return realFetch(input, init);
   const { host, pathname } = new URL(url);
   return around(`${init?.method ?? "GET"} ${host}${pathname}`, () => realFetch(`${PARENT}/fetch`, {
-    method: "POST", headers: { "x-url": url, "x-method": init?.method ?? "GET" }, body: init?.body ?? undefined, signal: init?.signal,
+    method: "POST", headers: { "x-url": url, "x-method": init?.method ?? "GET" }, body: init?.body ?? undefined, duplex: "half", signal: init?.signal,
   }));
 };
 pg.Client.prototype.query = function (...args) {
