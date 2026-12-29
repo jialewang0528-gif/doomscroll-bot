@@ -16,10 +16,10 @@ type Message = { mid: string; at: number; reels: string[]; text: boolean };
 /** What the start of each run does in this step, in turn: works, never happens, or happens but is not confirmed. */
 type Fault = "ok" | "lost" | "unconfirmed";
 /** `born` tells an item apart from an earlier one for the same reel that was unsent. */
-type Item = { born: number; mid: string; at: number; status: string; attempt: number; partial: boolean; diedAt: boolean };
+type Item = { born: number; mid: string; at: number; status: string; attempt: number; partial: boolean; diedAt: boolean; neverBegins: boolean };
 type Model = {
   items: Map<string, Item>; typed: Set<string>; unsent: Set<string>; delivered: Set<string>;
-  charged: Set<string>; today: number; cap: number; births: number; runs: Set<string>; replies: Map<string, string>;
+  charged: Map<string, number>; day: number; today: number; cap: number; births: number; runs: Set<string>; replies: Map<string, string>;
 };
 type Real = { runs: Set<string>; sent: Map<string, string> };
 
@@ -78,7 +78,7 @@ function admitAndStart(model: Model, waiting: [string, Item][], faults: Fault[])
     const run = runOf(item);
     if (!model.charged.has(run)) {
       if (model.today >= model.cap) { held.add(key); continue; }
-      model.charged.add(run);
+      model.charged.set(run, model.day);
       model.today++;
     }
     const fault = faults[call++ % faults.length];
@@ -97,10 +97,10 @@ function deliverModel(model: Model, messages: Message[], faults: Fault[]): boole
     if (reels.length === 0 && !text) reply(`unreadable:${mid}`, "unreadable");
     for (const key of reels) {
       const item = model.items.get(key);
-      if (!item) { model.items.set(key, { born: model.births++, mid, at, status: "received", attempt: 1, partial: false, diedAt: false }); continue; }
+      if (!item) { model.items.set(key, { born: model.births++, mid, at, status: "received", attempt: 1, partial: false, diedAt: false, neverBegins: false }); continue; }
       if (item.mid === mid || at <= item.at) continue;
       if (item.status === "failed" || (item.status === "ready" && item.partial && key.startsWith("media:"))) {
-        model.items.set(key, { ...item, mid, at, status: "received", attempt: item.attempt + 1, diedAt: false });
+        model.items.set(key, { ...item, mid, at, status: "received", attempt: item.attempt + 1, diedAt: false, neverBegins: false });
       } else if (item.status === "ready") reply(`already:${mid}:${item.born}`, item.partial ? "already partial" : "already");
     }
   }
@@ -185,6 +185,9 @@ const runSteps: fc.Arbitrary<Step>[] = [
     model.items.get(key)!.diedAt = true;
     await db().query("UPDATE items SET updated_at = now() - interval '7 hours' WHERE content_key = $1", [key]);
   }, (model) => model.items.get(key)?.status === "processing")),
+  fc.constantFrom(...REELS).map((key) => step(`run of ${key} dies before it begins`, async (model) => {
+    model.items.get(key)!.neverBegins = true;
+  }, (model) => canRun(model, key, ["received"]))),
   fc.record({ key: fc.constantFrom(...REELS), times: fc.integer({ min: 1, max: 3 }) }).map(({ key, times }) => (
     step(`run of ${key} dies ${times} days in a row`, async (model, real) => {
       for (let day = 0; day < times && canRun(model, key, ["received", "processing"]); day++) {
@@ -198,12 +201,13 @@ const runSteps: fc.Arbitrary<Step>[] = [
 
 const canRun = (model: Readonly<Model>, key: string, from: string[]) => {
   const item = model.items.get(key);
-  return item !== undefined && from.includes(item.status) && model.runs.has(runOf(item));
+  return item !== undefined && !item.neverBegins && from.includes(item.status) && model.runs.has(runOf(item));
 };
 
 /** Records are kept for longer than two days here, because the model never forgets one. */
 async function nextDay(model: Model) {
   model.today = 0;
+  model.day++;
   await db().query("UPDATE settings SET updated_at = updated_at - interval '1 day', expires_at = expires_at + interval '9 days'");
 }
 
@@ -212,8 +216,11 @@ async function daily(model: Model, real: Real, faults: Fault[]) {
   const order = (await db().query("SELECT content_key FROM items ORDER BY created_at, id")).rows.map((row) => row.content_key as string);
   const complete = await startWaiting(starter(real, faults)).then(() => true, () => false);
   for (const item of model.items.values()) {
-    if (item.status !== "processing" || !item.diedAt) continue;
+    const admittedOn = model.charged.get(runOf(item));
+    const lost = item.status === "received" && admittedOn !== undefined && admittedOn < model.day;
+    if (!lost && !(item.status === "processing" && item.diedAt)) continue;
     item.diedAt = false;
+    item.neverBegins = false;
     if (item.attempt >= 3) {
       item.status = "failed";
       model.replies.set(`stuck:${runOf(item)}`, "stuck");
@@ -297,7 +304,7 @@ export async function explore(): Promise<void> {
     await db().query("DELETE FROM items; DELETE FROM messages; DELETE FROM deleted_mids; DELETE FROM settings; DELETE FROM owner");
     await db().query("INSERT INTO owner (sender_id) VALUES ($1)", [OWNER]);
     const model: Model = {
-      items: new Map(), typed: new Set(), unsent: new Set(), delivered: new Set(), charged: new Set(), today: 0, cap, births: 0, runs: new Set(), replies: new Map(),
+      items: new Map(), typed: new Set(), unsent: new Set(), delivered: new Set(), charged: new Map(), day: 0, today: 0, cap, births: 0, runs: new Set(), replies: new Map(),
     };
     const real: Real = { runs: new Set(), sent: new Map() };
     await fc.asyncModelRun(() => ({ model, real }), commands);

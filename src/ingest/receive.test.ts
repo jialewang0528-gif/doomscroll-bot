@@ -1,5 +1,6 @@
 import { setTimeout as wait } from "node:timers/promises";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { config } from "../config.ts";
 import { db } from "../db.ts";
 import { dm, OWNER, reel, STRANGER, T0 } from "./payloads.fixture.ts";
 import { deliver, everyRow, fakeRunner, items, reset, slowInserts } from "./testkit.fixture.ts";
@@ -327,6 +328,16 @@ describe("the daily cap", () => {
     expect(await deliver(start, message)).toMatchObject([{ key: "queued:m1" }]);
     expect(await deliver(start, message)).toMatchObject([{ key: "queued:m1" }]);
     expect(runs).toHaveLength(1);
+  });
+
+  test("counts runs only, and survives being lowered below what already ran today", async () => {
+    await reset({ cap: 2 });
+    await db().query("INSERT INTO settings (key, value) VALUES ('instagram_token', 'x')");
+    const { runs, start } = fakeRunner();
+    await deliver(start, shared("m1"), shared("m2", "2"));
+    expect(runs).toHaveLength(2);
+    config().DAILY_ITEM_CAP = 1;
+    expect(await deliver(start, shared("m3", "3"))).toMatchObject([{ key: "queued:m3" }]);
   });
 
   test("retries count, and unsending gives no room back", async () => {

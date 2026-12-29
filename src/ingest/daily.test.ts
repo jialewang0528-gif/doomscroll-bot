@@ -106,7 +106,7 @@ describe("waiting items", () => {
   test("old cap records are cleaned up", async () => {
     await deliver(fakeRunner().start, share(1));
     await db().query("UPDATE settings SET expires_at = now() - interval '1 hour'; UPDATE items SET status = 'ready'");
-    await startWaiting(fakeRunner().start);
+    await restartStuck();
     expect((await everyRow()).settings).toEqual([]);
   });
 });
@@ -122,6 +122,38 @@ describe("stuck items", () => {
     const [item] = await items();
     expect(item).toMatchObject({ status: "received", attempt: 2 });
     expect(runs).toEqual([`${item.id}:1`, `${item.id}:2`]);
+  });
+
+  test("a run that died before it marked its item gets a new attempt, but an item held by the cap keeps its own", async () => {
+    await reset({ cap: 1 });
+    const { runs, start } = fakeRunner();
+    await deliver(start, share(1));
+    await deliver(start, share(2));
+    const attempts = async () => (await items()).map((item) => [item.mid, item.status, item.attempt]);
+    const admitted = (hours: number) => db().query("UPDATE settings SET updated_at = now() - $1 * interval '1 hour' WHERE key LIKE 'run:%'", [hours]);
+
+    await admitted(5);
+    await restartStuck();
+    expect(await attempts()).toEqual([["m1", "received", 1], ["m2", "received", 1]]);
+    await admitted(30);
+    await restartStuck();
+    expect(await attempts()).toEqual([["m1", "received", 2], ["m2", "received", 1]]);
+    await startWaiting(start);
+    expect(runs).toEqual([`${(await items())[0].id}:1`, `${(await items())[0].id}:2`]);
+  });
+
+  test("a run that never begins ends as failed on its third attempt instead of waiting forever", async () => {
+    const { runs, start } = fakeRunner();
+    await deliver(start, share(1));
+    const replies = [];
+    for (let day = 0; day < 4; day++) {
+      await nextDay();
+      replies.push(...await restartStuck());
+      await startWaiting(start);
+    }
+    expect(runs).toHaveLength(3);
+    expect(await items()).toMatchObject([{ status: "failed", error_code: "internal", attempt: 3 }]);
+    expect(replies).toHaveLength(1);
   });
 
   test("a run that is still working, and finished items, are left alone", async () => {

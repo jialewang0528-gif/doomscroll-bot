@@ -7,6 +7,8 @@ type Outcome = "sent" | "rejected" | "unknown";
 /**
  * Sends one DM at most once per replyKey. The claim comes first, so a crash or an unclear answer
  * costs a missing reply and never a double one. Throws only when the claim itself cannot be stored.
+ * An unsend at the same moment can still be answered once: Meta tells us about it later than it happens, so no check
+ * here could close that gap.
  */
 export async function sendReply(replyKey: string, recipientId: string, text: string): Promise<void> {
   const claim = await db().query("INSERT INTO replies (reply_key) VALUES ($1) ON CONFLICT DO NOTHING", [replyKey]);

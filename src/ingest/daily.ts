@@ -9,17 +9,21 @@ const MAX_ATTEMPTS = 3;
 const VIDEO_GRACE_MS = 60 * 60 * 1000;
 
 /**
- * A run that has not touched its item for six hours is dead. Its run already exists, so starting the same attempt
- * would do nothing: the item goes back to `received` under a new attempt number, and `startWaiting` picks it up.
- * An item that died on its third attempt is failed instead, so it does not cost money every day forever.
+ * A run is dead when it has not touched its item for six hours, or was let in six hours ago and never began. Asking for
+ * the same attempt again would do nothing, because it already exists, so the item goes back to `received` under a new
+ * attempt number and `startWaiting` picks it up. An item held by the cap was never let in, so it keeps its number.
+ * An item whose third attempt died is failed instead, so it does not cost money every day forever.
  */
 export async function restartStuck(): Promise<Reply[]> {
-  const stuck = "status = 'processing' AND updated_at < now() - interval '6 hours'";
+  const stuck = `(status = 'processing' AND updated_at < now() - interval '6 hours' OR status = 'received' AND EXISTS (
+    SELECT 1 FROM settings WHERE key = 'run:' || items.id || ':' || attempt AND settings.updated_at < now() - interval '6 hours'))`;
   const failed = await db().query<{ id: string; attempt: number; caption: string | null }>(
     `UPDATE items SET status = 'failed', error_code = 'internal', updated_at = now()
      WHERE ${stuck} AND attempt >= $1 RETURNING id, attempt, caption`, [MAX_ATTEMPTS]);
   await db().query(
     `UPDATE items SET status = 'received', attempt = attempt + 1, updated_at = now() WHERE ${stuck} AND attempt < $1`, [MAX_ATTEMPTS]);
+  // Only now, because the check above needs the records of runs that never began.
+  await db().query("DELETE FROM settings WHERE starts_with(key, 'run:') AND expires_at < now()");
   const to = await ownerId();
   if (!to) return [];
   return failed.rows.map(({ id, attempt, caption }) => (
@@ -32,7 +36,6 @@ export async function restartStuck(): Promise<Reply[]> {
  */
 export async function startWaiting(start: StartRun): Promise<void> {
   const runs = await changeInbox(async (client) => {
-    await client.query("DELETE FROM settings WHERE starts_with(key, 'run:') AND expires_at < now()");
     const { rows } = await client.query<Run>(
       `SELECT id AS "itemId", attempt FROM items WHERE status = 'received' ORDER BY created_at, id`);
     return admitRuns(client, rows);
