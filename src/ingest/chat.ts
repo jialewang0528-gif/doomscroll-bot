@@ -5,7 +5,7 @@ import { sameSecret } from "./signature.ts";
 export const DAILY_HOUR_UTC = 1;
 
 /** With "https://" or "www.", or a bare address with something after it. "Next.js" and "main.py" are not links. */
-const LINK = /https?:\/\/\S|(?<![\w@.-])(?:www\.[\w-]+\.|(?:[\w-]+\.)+[a-z]{2,}\/)/i;
+const LINK = /https?:\/\/\S|(?:www\.[\w-]+\.|(?:[\w-]+\.)+[a-z]{2,}\/)/i;
 const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
 
 /** The code may be capitalised by a phone keyboard or sent with a few words, but it has to be there as a whole word. */

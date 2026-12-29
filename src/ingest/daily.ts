@@ -8,7 +8,7 @@ import { ownerId, startAll, type StartRun } from "./receive.ts";
 import { safeCode } from "./safe-code.ts";
 
 type SendReply = (replyKey: string, recipientId: string, text: string) => Promise<void>;
-/** The workflow's own ending: ready with whatever was read, failed only with nothing, and one reply either way. */
+/** The workflow's own ending: ready with whatever was read, failed only with nothing, and one reply per round. */
 type Finish = (itemId: string, attempt: number, problem: ErrorCode) => Promise<unknown>;
 
 const MAX_ATTEMPTS = 3;
@@ -52,15 +52,15 @@ export async function restartStuck(): Promise<void> {
  * swallowed. Only endings since the last daily job count, so a new version never brings up old reels.
  */
 export async function finishEndings(finish: Finish): Promise<void> {
-  const { rows } = await db().query<Run & { error: ErrorCode }>(
-    `SELECT id AS "itemId", attempt, coalesce(error_code, 'internal') AS error FROM items WHERE ${DEAD_RUN} AND attempt >= $1
+  const { rows } = await db().query<Run>(
+    `SELECT id AS "itemId", attempt FROM items WHERE ${DEAD_RUN} AND attempt >= $1
        OR status IN ('ready', 'failed') AND updated_at > now() - interval '26 hours'
          AND NOT EXISTS (SELECT 1 FROM replies WHERE reply_key = 'item:' || items.id || ':' || round)`, [MAX_ATTEMPTS]);
   let failures = 0;
-  for (const { itemId, attempt, error } of rows) {
-    await finish(itemId, attempt, error).catch((problem: unknown) => {
+  for (const { itemId, attempt } of rows) {
+    await finish(itemId, attempt, "internal").catch((error: unknown) => {
       failures++;
-      console.error("finish_failed", itemId, safeCode(problem));
+      console.error("finish_failed", itemId, safeCode(error));
     });
   }
   if (failures > 0) throw new Error("finish_endings_incomplete");
