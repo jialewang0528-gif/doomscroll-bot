@@ -4,8 +4,9 @@ import { sameSecret } from "./signature.ts";
 /** When the daily job in vercel.json runs. Reels held by the limit start then. */
 export const DAILY_HOUR_UTC = 1;
 
-const VIDEO_LINK = /(?<![\w.-])(?:https?:\/\/)?(?:[\w-]+\.)*(?:instagram\.com\/(?:share|stories)|tiktok\.com|youtube\.com|youtu\.be|facebook\.com|fb\.watch|vimeo\.com)\//i;
-const REQUEST = /^(?:what|which|who|where|when|how|find|show|search)\b(?:\s+\S+){3}/i;
+/** With "https://" or "www.", or a bare address with something after it. "Next.js" and "main.py" are not links. */
+const LINK = /https?:\/\/\S|(?<![\w@.-])(?:www\.[\w-]+\.|(?:[\w-]+\.)+[a-z]{2,}\/)/i;
+const WORDS = new Intl.Segmenter(undefined, { granularity: "word" });
 
 /** The code may be capitalised by a phone keyboard or sent with a few words, but it has to be there as a whole word. */
 export function hasPairingCode(text: string): boolean {
@@ -15,14 +16,13 @@ export function hasPairingCode(text: string): boolean {
   return words.filter((word) => sameSecret(word, expected)).length > 0;
 }
 
-export function hasVideoLink(text: string): boolean {
-  return VIDEO_LINK.test(text);
+export function hasLink(text: string): boolean {
+  return LINK.test(text);
 }
 
-/** A question, or a request to find something. Notes and small talk are not. */
-export function asksSomething(text: string): boolean {
-  const words = text.replace(/https?:\/\/\S+/gi, "").trim();
-  return /[?\uFF1F]/.test(words) || REQUEST.test(words);
+/** Three words or more, in any language, also those written without spaces. */
+export function isMoreThanSmallTalk(text: string): boolean {
+  return [...WORDS.segment(text)].filter((part) => part.isWordLike).length >= 3;
 }
 
 export function limitReply(now: Date): string {

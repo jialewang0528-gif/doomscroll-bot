@@ -55,7 +55,7 @@ export async function finishEndings(finish: Finish): Promise<void> {
   const { rows } = await db().query<Run & { error: ErrorCode }>(
     `SELECT id AS "itemId", attempt, coalesce(error_code, 'internal') AS error FROM items WHERE ${DEAD_RUN} AND attempt >= $1
        OR status IN ('ready', 'failed') AND updated_at > now() - interval '26 hours'
-         AND NOT EXISTS (SELECT 1 FROM replies WHERE reply_key = 'item:' || items.id || ':' || attempt)`, [MAX_ATTEMPTS]);
+         AND NOT EXISTS (SELECT 1 FROM replies WHERE reply_key = 'item:' || items.id || ':' || round)`, [MAX_ATTEMPTS]);
   let failures = 0;
   for (const { itemId, attempt, error } of rows) {
     await finish(itemId, attempt, error).catch((problem: unknown) => {

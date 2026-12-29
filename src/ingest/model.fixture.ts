@@ -16,10 +16,10 @@ type Message = { mid: string; at: number; reels: string[]; text: boolean };
 /** What the start of each run does in this step, in turn: works, never happens, or happens but is not confirmed. */
 type Fault = "ok" | "lost" | "unconfirmed";
 /** `born` tells an item apart from an earlier one for the same reel that was unsent. */
-type Item = { born: number; copies: Map<string, number>; status: string; attempt: number; partial: boolean; diedAt: boolean; neverBegins: boolean };
+type Item = { born: number; copies: Map<string, number>; status: string; attempt: number; round: number; read: boolean; partial: boolean; oneImage: boolean; diedAt: boolean; neverBegins: boolean };
 type Model = {
   items: Map<string, Item>; typed: Set<string>; unsent: Set<string>; delivered: Set<string>;
-  charged: Map<string, number>; day: number; today: number; cap: number; births: number; runs: Set<string>; replies: Map<string, string>;
+  charged: Map<string, number>; day: number; today: number; cap: number; births: number; runs: Set<string>; replies: Map<string, string>; owed: Set<string>;
 };
 type Real = { runs: Set<string> };
 
@@ -63,20 +63,26 @@ async function sendAll(replies: Reply[]) {
 
 /** The workflow's ending: every reel here has a caption, so nothing fails for good. An ending that exists is kept. */
 async function finish(itemId: string, attempt: number) {
-  await db().query(`UPDATE items SET status = 'ready', partial = true, updated_at = now(), analysis = '{"title":"Title"}'
-    WHERE id = $1 AND attempt = $2 AND status IN ('received', 'processing')`, [itemId, attempt]);
-  await sendAll([{ key: `item:${itemId}:${attempt}`, to: OWNER, text: "the ending" }]);
+  await db().query(`UPDATE items SET status = 'ready', partial = partial OR analysis IS NULL, updated_at = now(),
+    analysis = coalesce(analysis, '{"title":"Title"}') WHERE id = $1 AND attempt = $2 AND status IN ('received', 'processing')`, [itemId, attempt]);
+  await tell(itemId);
 }
 
-async function deliverReal(real: Real, events: unknown[], faults: Fault[]): Promise<boolean> {
+async function deliverReal(real: Real, events: unknown[], faults: Fault[], diesBeforeReplying = false): Promise<boolean> {
   const { replies, complete } = await receive(parseEvents(delivery(...events), ACCOUNT), starter(real, faults));
-  await sendAll(replies);
+  if (!diesBeforeReplying) await sendAll(replies);
   return complete;
+}
+
+async function tell(itemId: string) {
+  const { rows } = await db().query("SELECT round FROM items WHERE id = $1", [itemId]);
+  await sendAll([{ key: `item:${itemId}:${rows[0].round}`, to: OWNER, text: "the answer" }]);
 }
 
 // ---- The model side ----
 
 const runOf = (item: Item) => `${item.born}:${item.attempt}`;
+const answerOf = (item: Item) => `item:${item.born}:${item.round}`;
 const newest = (item: Item) => [...item.copies].reduce((a, b) => (b[1] > a[1] ? b : a))[0];
 
 /** Lets waiting items in, oldest first, and starts them. Returns false if any start was not confirmed. */
@@ -98,24 +104,28 @@ function admitAndStart(model: Model, waiting: [string, Item][], faults: Fault[])
   return { ok, held };
 }
 
-function deliverModel(model: Model, messages: Message[], faults: Fault[]): boolean {
+function deliverModel(model: Model, messages: Message[], faults: Fault[], diesBeforeReplying = false): boolean {
   const kept = messages.filter((message) => !model.unsent.has(message.mid)).toSorted((a, b) => a.at - b.at);
   const waiting = new Map<string, Item>();
-  const reply = (key: string, kind: string) => { if (!model.replies.has(key)) model.replies.set(key, kind); };
+  const reply = (key: string, kind: string) => { if (!diesBeforeReplying && !model.replies.has(key)) model.replies.set(key, kind); };
   for (const { mid, at, reels, text } of kept) {
     if (text) model.typed.add(mid);
     if (reels.length === 0 && !text) reply(`unreadable:${mid}`, "unreadable");
     for (const key of reels) {
       const item = model.items.get(key);
       if (!item) {
-        model.items.set(key, { born: model.births++, copies: new Map([[mid, at]]), status: "received", attempt: 1, partial: false, diedAt: false, neverBegins: false });
+        model.items.set(key, { born: model.births++, copies: new Map([[mid, at]]), status: "received", attempt: 1, round: 1, read: false, partial: false, oneImage: false, diedAt: false, neverBegins: false });
         continue;
       }
-      if (item.copies.has(mid)) continue;
+      const isNew = !item.copies.has(mid);
       item.copies.set(mid, at);
-      if (item.status === "failed" || (item.status === "ready" && item.partial && key.startsWith("media:"))) {
-        model.items.set(key, { ...item, status: "received", attempt: item.attempt + 1, diedAt: false, neverBegins: false });
-      } else if (item.status === "ready") reply(`already:${mid}:${item.born}`, item.partial ? "already partial" : "already");
+      const copy = `already:${mid}:${item.born}`;
+      if (isNew && (item.status === "failed" || (item.partial && !item.oneImage && key.startsWith("media:")))) {
+        model.items.set(key, { ...item, status: "received", attempt: item.attempt + 1, round: item.round + 1, read: false, partial: false, oneImage: false, diedAt: false, neverBegins: false });
+        continue;
+      }
+      if (isNew && item.read) model.owed.add(copy);
+      if (model.owed.has(copy) && item.read) reply(copy, item.partial && !item.oneImage ? "already partial" : "already");
     }
   }
   for (const { reels } of kept) for (const key of reels) {
@@ -141,7 +151,7 @@ const seen = new Map<string, number>();
 const step = (name: string, run: (model: Model, real: Real) => Promise<void>, check: (model: Readonly<Model>) => boolean = () => true): Step => ({
   check: (model) => check(model),
   run: async (model, real) => {
-    const kind = name.replace(/ (m\d|ig:|media:|\().*?(?= (begins|ends|dies|five|in the)|$)/, "");
+    const kind = name.replace(/ (m\d|ig:|media:|\().*?(?= (begins|answers|ends|dies|five|in the|in vain)|$)/, "");
     seen.set(kind, (seen.get(kind) ?? 0) + 1);
     await run(model, real);
     for (const reply of model.replies.values()) seen.set(`reply: ${reply}`, (seen.get(`reply: ${reply}`) ?? 0) + 1);
@@ -162,6 +172,10 @@ const steps: fc.Arbitrary<Step>[] = [
       expect(complete, "answers 200 exactly when everything is started").toBe(deliverModel(model, batch, faults));
       if (complete) for (const { mid } of batch) model.delivered.add(mid);
     }))),
+  message.map((one) => step(`deliver ${one.mid} in vain, dying before the replies`, async (model, real) => {
+    await deliverReal(real, [incoming(one)], ["ok"], true);
+    deliverModel(model, [one], ["ok"], true);
+  })),
   message.map((one) => step(`deliver ${one.mid} five times at once`, async (model, real) => {
     const answers = await Promise.all(Array.from({ length: 5 }, () => deliverReal(real, [incoming(one)], ["ok"])));
     deliverModel(model, [one], ["ok"]);
@@ -187,17 +201,20 @@ const runSteps: fc.Arbitrary<Step>[] = [
     await db().query("UPDATE items SET status = 'processing', updated_at = now() WHERE content_key = $1 AND attempt = $2", [key, item.attempt]);
     item.status = "processing";
   }, (model) => canRun(model, key, ["received"]))),
-  fc.record({ key: fc.constantFrom(...REELS), end: fc.constantFrom("ready", "partial", "failed"), told: fc.boolean() }).map(({ key, end, told }) => (
-    step(`run of ${key} ends ${end}${told ? "" : " untold"}`, async (model) => {
-      const item = model.items.get(key)!;
-      item.status = end === "failed" ? "failed" : "ready";
-      item.partial = end === "partial";
-      const ended = await db().query(`UPDATE items SET status = $2, partial = $3, updated_at = now(), error_code = CASE WHEN $2 = 'failed' THEN 'internal' END,
-        analysis = CASE WHEN $2 = 'ready' THEN '{"title":"Title"}'::jsonb END WHERE content_key = $1 RETURNING id`, [key, item.status, item.partial]);
+  // He is answered as soon as there is a reading, while the research still runs.
+  fc.record({ key: fc.constantFrom(...REELS), kind: fc.constantFrom("in full", "partial", "one image"), told: fc.boolean() }).map(({ key, kind, told }) => (
+    step(`run of ${key} answers ${kind}${told ? "" : " untold"}`, async (model) => {
+      const item = Object.assign(model.items.get(key)!, {
+        status: "processing", read: true, partial: kind !== "in full", oneImage: kind === "one image", diedAt: false });
+      const { rows } = await db().query(`UPDATE items SET status = 'processing', updated_at = now(), partial = $2, error_code = $3, analysis = '{"title":"Title"}'
+        WHERE content_key = $1 RETURNING id`, [key, item.partial, { "in full": null, partial: "page", "one image": "one_image" }[kind]]);
       if (!told) return;
-      model.replies.set(`item:${runOf(item)}`, "ending");
-      await finish(ended.rows[0].id, item.attempt);
-    }, (model) => canRun(model, key, ["received", "processing"])))),
+      model.replies.set(answerOf(item), "answer");
+      await tell(rows[0].id);
+    }, (model) => canRun(model, key, ["received", "processing"]) && !model.items.get(key)!.read))),
+  fc.record({ key: fc.constantFrom(...REELS), end: fc.constantFrom("ready", "partial", "failed"), told: fc.boolean() }).map(({ key, end, told }) => (
+    step(`run of ${key} ends ${end}${told ? "" : " untold"}`, (model) => endRun(model, key, end, told),
+      (model) => canRun(model, key, ["received", "processing"])))),
   fc.constantFrom(...REELS).map((key) => step(`run of ${key} dies`, async (model) => {
     model.items.get(key)!.diedAt = true;
     await db().query("UPDATE items SET updated_at = now() - interval '7 hours' WHERE content_key = $1", [key]);
@@ -215,6 +232,18 @@ const runSteps: fc.Arbitrary<Step>[] = [
       }
     }, (model) => canRun(model, key, ["received", "processing"])))),
 ];
+
+/** What was read before stays as it is, and then the run cannot fail any more. */
+async function endRun(model: Model, key: string, end: string, told: boolean) {
+  const item = model.items.get(key)!;
+  if (!item.read) Object.assign(item, { read: end !== "failed", partial: end === "partial" });
+  item.status = item.read ? "ready" : "failed";
+  const { rows } = await db().query(`UPDATE items SET status = $2, partial = $3, updated_at = now(), error_code = CASE WHEN $2 = 'failed' THEN 'internal' ELSE error_code END,
+    analysis = CASE WHEN $2 = 'ready' THEN '{"title":"Title"}'::jsonb END WHERE content_key = $1 RETURNING id`, [key, item.status, item.partial]);
+  if (!told) return;
+  model.replies.set(answerOf(item), "answer");
+  await tell(rows[0].id);
+}
 
 const canRun = (model: Readonly<Model>, key: string, from: string[]) => {
   const item = model.items.get(key);
@@ -240,9 +269,9 @@ async function daily(model: Model, real: Real, faults: Fault[]) {
       item.diedAt = false;
       item.neverBegins = false;
       if (item.attempt < 3) Object.assign(item, { status: "received", attempt: item.attempt + 1 });
-      else Object.assign(item, { status: "ready", partial: true });
+      else Object.assign(item, { status: "ready", partial: item.partial || !item.read, read: true });
     }
-    if (item.status === "ready" || item.status === "failed") model.replies.set(`item:${runOf(item)}`, "ending");
+    if (item.status === "ready" || item.status === "failed") model.replies.set(answerOf(item), "answer");
   }
   const received = rows.map((row) => [row.content_key, model.items.get(row.content_key)!] as [string, Item]).filter(([, item]) => item.status === "received");
   const letIn = ([, item]: [string, Item]) => model.charged.has(runOf(item));
@@ -252,14 +281,14 @@ async function daily(model: Model, real: Real, faults: Fault[]) {
 
 /** The database, the runs and the replies must be exactly what the model says, and the promises in SPEC.md must hold. */
 async function compare(model: Model, real: Real) {
-  const items = (await db().query(`SELECT content_key, mid, sent_at, status, attempt, partial,
+  const items = (await db().query(`SELECT content_key, mid, sent_at, status, attempt, round, partial, analysis IS NOT NULL AS read,
     (SELECT array_agg(mid ORDER BY mid) FROM item_messages WHERE item_id = items.id) AS copies FROM items ORDER BY content_key`)).rows;
   const messages = (await db().query("SELECT mid FROM messages ORDER BY mid")).rows.map((row) => row.mid);
   const unsent = (await db().query("SELECT mid FROM deleted_mids ORDER BY mid")).rows.map((row) => row.mid);
   expect(items.map(({ content_key, sent_at, ...rest }) => ({ key: content_key, at: sent_at.getTime(), ...rest }))).toEqual(
     [...model.items].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, item]) => ({
-      key, mid: newest(item), at: item.copies.get(newest(item)), status: item.status, attempt: item.attempt, copies: [...item.copies.keys()].sort(),
-      partial: item.status === "ready" ? item.partial : expect.any(Boolean),
+      key, mid: newest(item), at: item.copies.get(newest(item)), status: item.status, attempt: item.attempt, round: item.round,
+      partial: item.partial, read: item.read, copies: [...item.copies.keys()].sort(),
     })));
   expect(messages).toEqual([...model.typed].sort());
   expect(unsent).toEqual([...model.unsent].sort());
@@ -280,7 +309,7 @@ async function compare(model: Model, real: Real) {
 function kinds(texts: Iterable<string>): string[] {
   const known: [RegExp, string][] = [
     [/^I can't read that kind of message\. Share the reel/, "unreadable"], [/^Already saved, but only from its caption: .+\. Send a screen/, "already partial"],
-    [/^Already saved: .+\. Ask Claude about it\.$/, "already"], [/^Saved, but I've hit today's limit\./, "limit"], [/^the ending$/, "ending"],
+    [/^Already saved: .+\. Ask Claude about it\.$/, "already"], [/^Saved, but I've hit today's limit\./, "limit"], [/^the answer$/, "answer"],
   ];
   return [...texts].map((text) => known.find(([shape]) => shape.test(text))?.[1] ?? `unexpected: ${text}`).sort();
 }
@@ -293,25 +322,23 @@ async function settleEverything(model: Model, real: Real) {
     await db().query("UPDATE items SET updated_at = now() - interval '7 hours' WHERE status = 'processing'");
     for (const item of model.items.values()) if (item.status === "processing") item.diedAt = true;
     await daily(model, real, ["ok"]);
-    for (const [key, item] of model.items) {
+    for (const key of model.items.keys()) {
       if (!canRun(model, key, ["received"])) continue;
-      item.status = "ready";
-      item.partial = false;
-      await db().query("UPDATE items SET status = 'ready', partial = false, updated_at = now() WHERE content_key = $1", [key]);
+      await endRun(model, key, "ready", false);
     }
     await compare(model, real);
   }
   const open = await db().query("SELECT content_key, status FROM items WHERE status IN ('received', 'processing')");
   expect(open.rows, "I6: every item ends").toEqual([]);
   await daily(model, real, ["ok"]);
-  const untold = await db().query("SELECT 1 FROM items WHERE NOT EXISTS (SELECT 1 FROM replies WHERE reply_key = 'item:' || id || ':' || attempt)");
+  const untold = await db().query("SELECT 1 FROM items WHERE NOT EXISTS (SELECT 1 FROM replies WHERE reply_key = 'item:' || id || ':' || round)");
   expect(untold.rowCount, "every ending is told").toBe(0);
 }
 
 const EXPECTED = [
   "deliver", "deliver five times at once", "unsend", "unsend in the same batch", "daily job", "midnight", "run of begins", "run of dies",
-  "run of ends ready", "run of ends partial", "run of ends failed",
-  "reply: unreadable", "reply: already", "reply: already partial", "reply: limit", "reply: ending",
+  "deliver in vain, dying before the replies", "run of answers in full", "run of answers partial", "run of answers one image", "run of ends ready", "run of ends partial", "run of ends failed",
+  "reply: unreadable", "reply: already", "reply: already partial", "reply: limit", "reply: answer",
 ];
 
 /**
@@ -329,7 +356,7 @@ export async function explore(): Promise<void> {
     await db().query("DELETE FROM items; DELETE FROM messages; DELETE FROM deleted_mids; DELETE FROM settings; DELETE FROM owner; DELETE FROM replies; DELETE FROM sent");
     await db().query("INSERT INTO owner (sender_id) VALUES ($1)", [OWNER]);
     const model: Model = {
-      items: new Map(), typed: new Set(), unsent: new Set(), delivered: new Set(), charged: new Map(), day: 0, today: 0, cap, births: 0, runs: new Set(), replies: new Map(),
+      items: new Map(), typed: new Set(), unsent: new Set(), delivered: new Set(), charged: new Map(), day: 0, today: 0, cap, births: 0, runs: new Set(), replies: new Map(), owed: new Set(),
     };
     const real: Real = { runs: new Set() };
     await fc.asyncModelRun(() => ({ model, real }), commands);

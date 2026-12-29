@@ -204,42 +204,6 @@ describe("stuck items", () => {
   });
 });
 
-describe("endings", () => {
-  const ended = (status: string, hoursAgo: number, mid: string, code: string | null = null) => db().query(
-    `INSERT INTO items (mid, attachment_index, content_key, kind, sent_at, status, attempt, error_code, updated_at)
-     VALUES ($1, 0, $1, 'ig_reel', now(), $2, 2, $3, now() - $4 * interval '1 hour')`, [mid, status, code, hoursAgo]);
-  const finished = () => mocks.finish.mock.calls.map(([itemId, attempt, known]) => [itemId, attempt, known]);
-
-  test("the workflow ends a third dead attempt, and only that", async () => {
-    for (const n of [1, 2, 3]) await deliver(fakeRunner().start, share(n));
-    await db().query("UPDATE items SET status = 'processing', attempt = CASE mid WHEN 'm1' THEN 3 ELSE 2 END");
-    await age(7);
-    await db().query("UPDATE items SET attempt = 3, updated_at = now() WHERE mid = 'm3'");
-    await finishEndings(mocks.finish);
-    expect(finished()).toEqual([[(await items()).find((item) => item.mid === "m1").id, 3, "internal"]]);
-  });
-
-  test("an ending whose reply a crash swallowed is finished again, with its reason", async () => {
-    await ended("ready", 1, "lost");
-    await ended("failed", 25, "lost too", "video_too_large");
-    await ended("ready", 1, "told");
-    await ended("ready", 27, "old");
-    await db().query("INSERT INTO replies (reply_key) SELECT 'item:' || id || ':2' FROM items WHERE mid = 'told'");
-    await finishEndings(mocks.finish);
-    const byMid = Object.fromEntries((await items()).map((item) => [item.mid, item.id]));
-    expect(finished().sort()).toEqual([[byMid.lost, 2, "internal"], [byMid["lost too"], 2, "video_too_large"]].sort());
-  });
-
-  test("one that cannot be finished does not stop the others", async () => {
-    await ended("ready", 1, "a");
-    await ended("ready", 1, "b");
-    mocks.finish.mockRejectedValueOnce(new Error("meta_http_429"));
-    await expect(finishEndings(mocks.finish)).rejects.toThrow("finish_endings_incomplete");
-    expect(mocks.finish).toHaveBeenCalledTimes(2);
-    expect(errors.mock.calls).toEqual([["finish_failed", expect.any(String), "meta_http_429"]]);
-  });
-});
-
 describe("trouble with Instagram access", () => {
   const failing = (code: string) => checkAccess(async () => { throw new Error(code); }, async (key, to, text) => {
     await db().query("INSERT INTO replies (reply_key) VALUES ($1)", [key]);

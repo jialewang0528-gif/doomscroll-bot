@@ -230,6 +230,17 @@ describe("the same reel again", () => {
     expect(await everyRow()).toEqual(before);
   });
 
+  test("a photo post read from one image is as complete as it gets: sending it again reads nothing", async () => {
+    const { runs, start } = fakeRunner();
+    await deliver(start, shared("m1"));
+    for (const status of ["processing", "ready"]) {
+      await reading(true);
+      await db().query("UPDATE items SET status = $1, error_code = 'one_image'", [status]);
+      expect(await deliver(start, shared(status, "1", T0 + 1000))).toMatchObject([{ text: "Already saved: Half. Ask Claude about it." }]);
+    }
+    expect(runs).toHaveLength(1);
+  });
+
   test("answered in full while the research still runs: sending it again says it is saved, and starts nothing", async () => {
     const { runs, start } = fakeRunner();
     await deliver(start, shared("m1"));
@@ -305,7 +316,9 @@ describe("the same reel again", () => {
     await deliver(fakeRunner().start, dm("m1", { attachments: [reel("1", caption)] }));
     await db().query("UPDATE items SET status = 'ready', analysis = jsonb_build_object('title', caption)");
     const [reply] = await deliver(fakeRunner().start, shared("m2", "1", T0 + 1));
-    expect(reply!.text).toMatch(/^Already saved: Win at or 🎬+…\. Ask Claude about it\.$/u);
+    expect(reply!.text).toMatch(/^Already saved: Win at .+\. Ask Claude about it\.$/u);
+    expect(reply!.text).not.toMatch(/https?:|evil\.(example|com)|@scam/);
+    expect(reply!.text.isWellFormed() && !reply!.text.includes("\uFFFD")).toBe(true);
   });
 
   test("failed then sent again: unsending the first copy keeps the new one", async () => {
@@ -369,18 +382,23 @@ describe("every copy of a reel counts", () => {
 describe("answers to typed messages", () => {
   const say = (mid: string, text: string, at = T0) => deliver(fakeRunner().start, dm(mid, { text }, { at }));
 
-  test("a question is pointed to Claude, once a day", async () => {
-    const first = await say("q1", "what was that budget app called?");
-    expect(first).toEqual([{ key: "ask:2025-12-29", to: OWNER, text: "Ask Claude about your saved reels. I only save them." }]);
-    expect((await say("q2", "find the ramen place from tuesday"))[0]!.key).toBe(first[0]!.key);
-    expect((await say("q3", "which one was it?", T0 + 86_400_000))[0]!.key).toBe("ask:2025-12-30");
-    expect((await say("q4", "which one was it?", Date.parse("2026-01-05T23:30:00Z")))[0]!.key).toBe("ask:2026-01-05");
+  const LINE = "I only save reels. Ask Claude about them, or add a note within 2 minutes of sending one.";
+
+  test.each(["what a great pasta recipe", "can you find the pasta reel", "is that repo legit", "¿cómo se llamaba la app?", "这个菜谱叫什么名字", "そのレシピはなんだっけ"])(
+    "a sentence that belongs to no reel gets one line that fits notes and questions: %s", async (text) => {
+      expect(await say("q", text)).toEqual([{ key: "note:2025-12-29T09", to: OWNER, text: LINE }]);
+    });
+
+  test("small talk stays silent, in any language", async () => {
+    for (const text of ["thanks", "ok cool", "lol", "谢谢", "ありがとう", "😂😂😂 !!!", "Next.js"]) expect(await say(text, text), text).toEqual([]);
   });
 
-  test("small talk, notes, and links to anything but videos stay silent", async () => {
-    for (const text of ["thanks", "try this at the gym friday", "how cool", "https://example.com/?q=1", "github.com/acme/tool", "what a day"]) {
-      expect(await say(text, text), text).toEqual([]);
-    }
+  test("at most once an hour, also across the turn of the hour", async () => {
+    expect(await deliver(fakeRunner().start, dm("a", { text: "one two three" }), dm("b", { text: "four five six" }, { at: T0 + 3_600_000 }))).toHaveLength(1);
+    await db().query("INSERT INTO replies (reply_key, claimed_at) VALUES ('note:x', now() - interval '59 minutes')");
+    expect(await say("c", "one two three", T0 + 7_200_000)).toEqual([]);
+    await db().query("UPDATE replies SET claimed_at = now() - interval '61 minutes'");
+    expect(await say("d", "one two three", Date.parse("2026-01-05T23:30:00Z"))).toMatchObject([{ key: "note:2026-01-05T23" }]);
   });
 
   test("a question typed with a reel is a note, whichever arrives first", async () => {
@@ -389,15 +407,14 @@ describe("answers to typed messages", () => {
     expect(await say("q1", "would this work for the econ deck?", T0 + 90_000)).toEqual([]);
     expect(await deliver(start, dm("q2", { text: "is this real?" }, { at: T0 + 500_000 }), shared("m2", "2", T0 + 560_000))).toEqual([]);
     expect(await say("q3", "is this real?", T0 + 700_000)).toHaveLength(1);
+    expect(await deliver(start, dm("q4", { text: "is this one real?" }, { at: T0 + 710_000 }), dm("q5", { text: "and what about this?" }, { at: T0 + 565_000 }))).toHaveLength(1);
   });
 
-  test("a question about a link we cannot read gets the line about the link, and only that", async () => {
-    expect(await say("l", "is this legit? https://www.tiktok.com/@a/video/73")).toMatchObject([{ key: "link:l" }]);
-  });
-
-  test("a link we cannot read says what works instead, and a pasted reel link is still saved", async () => {
-    for (const [n, link] of ["https://www.instagram.com/share/reel/BAabc123xyz", "look https://www.tiktok.com/@a/video/73", "vm.tiktok.com/ZM1/", "https://youtu.be/abc?t=1"].entries()) {
-      expect(await say(`l${n}`, link), link).toEqual([{ key: `link:l${n}`, to: OWNER, text: "I can't open links. Share the reel itself from Instagram and I'll read it." }]);
+  test("any link we cannot read gets one line, and a pasted reel link is saved instead", async () => {
+    const links = ["https://www.instagram.com/share/reel/BAabc123xyz", "look https://www.tiktok.com/@a/video/73", "vm.tiktok.com/ZM1/", "https://youtu.be/abc?t=1",
+      "x.com/someone/status/1", "https://www.reddit.com/r/nyc", "github.com/acme/tool", "instagram.com/michael", "www.example.com", "is this legit? https://a.example"];
+    for (const [n, link] of links.entries()) {
+      expect(await say(`l${n}`, link), link).toEqual([{ key: `link:l${n}`, to: OWNER, text: "I can only read reels and posts shared inside Instagram." }]);
     }
     expect(await say("p", "https://www.instagram.com/reel/DXyZ12345ab/?igsh=abc")).toEqual([]);
     expect(await items()).toMatchObject([{ kind: "link", content_key: "ig:DXyZ12345ab" }]);

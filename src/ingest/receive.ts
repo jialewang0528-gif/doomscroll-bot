@@ -2,7 +2,7 @@ import type pg from "pg";
 import { db } from "../db.ts";
 import type { IncomingEvent } from "../types.ts";
 import type { Run } from "./cap.ts";
-import { asksSomething, hasPairingCode, hasVideoLink } from "./chat.ts";
+import { hasLink, hasPairingCode, isMoreThanSmallTalk } from "./chat.ts";
 import { within } from "./deadline.ts";
 import { changeInbox } from "./inbox.ts";
 import { saveItems, unsendItems, type Line } from "./items.ts";
@@ -90,16 +90,21 @@ async function save(client: pg.PoolClient, events: IncomingEvent[]): Promise<Sav
   return { runs: saved.runs, replies: [...unreadable, ...answers, ...saved.replies], complete: true };
 }
 
-/** Links and questions get one line, because silence there looks broken. Notes and small talk get none. */
+/**
+ * Silence looks broken after a link, or after a sentence that belongs to no reel. The line fits notes and questions
+ * alike, because telling them apart goes wrong in every language, and it is sent at most once an hour.
+ */
 async function answerTexts(client: pg.PoolClient, texts: TextEvent[]): Promise<Line[]> {
-  const links = texts.filter((event) => hasVideoLink(event.text)).map((event) => (
-    { key: `link:${event.mid}`, text: "I can't open links. Share the reel itself from Instagram and I'll read it." }));
-  const questions = texts.filter((event) => !hasVideoLink(event.text) && asksSomething(event.text));
-  const { rows } = await client.query<{ day: string }>(
-    `SELECT DISTINCT to_char(asked.at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day FROM unnest($1::timestamptz[]) AS asked (at)
-     WHERE NOT EXISTS (SELECT 1 FROM item_messages WHERE sent_at BETWEEN asked.at - interval '2 minutes' AND asked.at + interval '2 minutes')`,
-    [questions.map((event) => event.sentAt)]);
-  return [...links, ...rows.map(({ day }) => ({ key: `ask:${day}`, text: "Ask Claude about your saved reels. I only save them." }))];
+  const links = texts.filter((event) => hasLink(event.text)).map((event) => (
+    { key: `link:${event.mid}`, text: "I can only read reels and posts shared inside Instagram." }));
+  const sentences = texts.filter((event) => !hasLink(event.text) && isMoreThanSmallTalk(event.text));
+  const { rows } = await client.query<{ hour: string }>(
+    `SELECT to_char(min(said.at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24') AS hour FROM unnest($1::timestamptz[]) AS said (at)
+     WHERE NOT EXISTS (SELECT 1 FROM item_messages WHERE sent_at BETWEEN said.at - interval '2 minutes' AND said.at + interval '2 minutes')
+       AND NOT EXISTS (SELECT 1 FROM replies WHERE starts_with(reply_key, 'note:') AND claimed_at > now() - interval '1 hour')
+     HAVING count(*) > 0`, [sentences.map((event) => event.sentAt)]);
+  return [...links, ...rows.map(({ hour }) => (
+    { key: `note:${hour}`, text: "I only save reels. Ask Claude about them, or add a note within 2 minutes of sending one." }))];
 }
 
 /** Tries every run, whatever happens to the others. Repeating a start is safe, so an unclear one counts as failed. */

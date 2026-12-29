@@ -7,7 +7,7 @@ import { limitReply } from "./chat.ts";
 export type Line = { key: string; text: string };
 
 /** `title` is there as soon as the item has been read, which is also when he was answered. */
-type StoredItem = { id: string; content_key: string; status: ItemStatus; attempt: number; partial: boolean; title: string | null };
+type StoredItem = { id: string; content_key: string; status: ItemStatus; attempt: number; partial: boolean; error_code: string | null; title: string | null };
 type Found = {
   find: (item: IncomingItem) => StoredItem;
   /** The first time this copy is seen. Anything else is Meta delivering it again. */
@@ -27,7 +27,7 @@ export async function saveItems(client: pg.PoolClient, items: IncomingItem[]): P
   const already: IncomingItem[] = [];
   for (const item of oldestFirst) {
     const stored = find(item);
-    if (isFresh(item) && (stored.status === "failed" || (stored.partial && hasMedia(item)))) {
+    if (isFresh(item) && (stored.status === "failed" || (missesMore(stored) && hasMedia(item)))) {
       again.push(item);
       Object.assign(stored, { status: "received", attempt: stored.attempt + 1, partial: false, title: null });
     } else if ((isFresh(item) || isOwed(item)) && stored.title !== null) already.push(item);
@@ -73,7 +73,7 @@ async function saveCopies(client: pg.PoolClient, items: IncomingItem[]): Promise
      SELECT new.mid, new.attachment_index, items.id, new.sent_at FROM ${NEW_ITEMS} JOIN items USING (content_key) ON CONFLICT DO NOTHING`,
     columnsOf(fresh));
   const { rows } = await client.query<StoredItem>(
-    `SELECT id, content_key, status, attempt, partial, analysis->>'title' AS title FROM items WHERE id = ANY($1) OR content_key = ANY($2)`,
+    `SELECT id, content_key, status, attempt, partial, error_code, analysis->>'title' AS title FROM items WHERE id = ANY($1) OR content_key = ANY($2)`,
     [known.rows.map((row) => row.item_id), fresh.map((item) => item.contentKey)]);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const byKey = new Map(rows.map((row) => [row.content_key, row]));
@@ -117,6 +117,11 @@ async function followNewestCopy(client: pg.PoolClient, ids: string[]): Promise<v
      WHERE items.id = newest.item_id AND items.mid <> newest.mid`, [ids]);
 }
 
+/** Read, but not all of it. A post that arrives as one image will arrive that way again, so nothing more can be had. */
+function missesMore(stored: StoredItem): boolean {
+  return stored.partial && stored.error_code !== "one_image";
+}
+
 /** An `ig:` key means all we got is a page on instagram.com, which is never fetched, so trying again cannot help. */
 function hasMedia(item: IncomingItem): boolean {
   return item.sourceUrl !== null && !item.contentKey.startsWith("ig:");
@@ -124,7 +129,7 @@ function hasMedia(item: IncomingItem): boolean {
 
 function alreadySaved(stored: StoredItem): string {
   const title = replyTitle(stored.title ?? "");
-  return stored.partial
+  return missesMore(stored)
     ? `Already saved, but only from its caption: ${title}. Send a screen recording for the rest.`
     : `Already saved: ${title}. Ask Claude about it.`;
 }
