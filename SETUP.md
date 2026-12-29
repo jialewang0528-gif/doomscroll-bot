@@ -4,7 +4,7 @@ Allow about an hour, most of it in Meta's dashboard. Do the steps in order: late
 
 Words in capitals, such as `YOUR-APP`, are placeholders for your own values.
 
-If something fails, run this. It checks each part and says what to do next:
+From step 3 on, this checks each part and says what to do next. Run it whenever something fails:
 
 ```bash
 node --env-file=.env.local scripts/check-setup.ts
@@ -23,13 +23,15 @@ You need:
 ## 2. Get the code and hosting
 
 ```bash
-git clone REPOSITORY-URL doomscroll-bot
+git clone https://github.com/jialewang0528-gif/doomscroll-bot.git
 cd doomscroll-bot
 npm install
 vercel link
 ```
 
 `vercel link` asks a few questions. Create a new project.
+
+**Find your app's address.** On vercel.com, open the project, then **Settings > Domains**. Copy the address that ends in `.vercel.app`. Nothing is there yet, but later steps ask for it. This guide calls it `YOUR-APP.vercel.app`. If none is listed, go on without it: it appears after you deploy in step 6.
 
 Now give the project a database and private file storage. On vercel.com, open the project, then **Storage**:
 
@@ -59,6 +61,13 @@ Then make a key at [Google AI Studio](https://aistudio.google.com/apikey) and pu
 GEMINI_API_KEY=YOUR-KEY
 ```
 
+A free key works, but it has no Google Search, so the bot can look up GitHub repos and not other tools.
+
+Two more settings are optional. Leave them out if you are unsure:
+
+- `GITHUB_TOKEN` lets the bot look up more repos per hour. Make a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with access to **Public repositories** only and no other permissions.
+- `DAILY_ITEM_CAP` is how many reels are read per day before the rest wait. It is 50 if you leave it out.
+
 ## 4. Create the Meta app
 
 An "app" here is only a registration that lets your server talk to Instagram. Nobody installs it.
@@ -74,12 +83,27 @@ An "app" here is only a registration that lets your server talk to Instagram. No
    ```
 
    Use these, not the separate "Instagram app ID" and secret shown on other pages.
+5. **Make a privacy page.** Meta wants its address before you can publish the app in step 7. One free way: open [gist.github.com](https://gist.github.com), name the file `privacy.md`, paste the text below with your own names in it, and choose **Create public gist**. Copy the page's address into **Privacy policy URL** on the same **Basic** page, add an icon and a category, and save.
+
+   ```
+   # Privacy policy for YOUR-BOT-NAME
+
+   This is a private bot. It serves one person, its owner.
+
+   - It reads only the Instagram messages its owner sends to @YOUR-BOT. Messages from anyone else are not saved.
+   - It saves the posts the owner shares, their captions, the owner's notes, and what was said and shown in them.
+   - It uses Vercel for hosting, Neon for its database, Google Gemini to read videos, and GitHub to look up code projects.
+   - Videos are deleted after they are read. When the owner unsends a message, what was saved from it is deleted.
+   - Nothing is sold or used for advertising.
+
+   Questions: YOUR-EMAIL
+   ```
 
 ## 5. Connect the bot's account
 
 In the App Dashboard, open **Use cases > Manage messaging & content on Instagram > Customize > API setup with Unified login**.
 
-1. **Choose the permissions.** Under **Configure your app**, select **Create new configuration**. Open its preview and select **Edit permissions**. Keep only `instagram_basic` and `instagram_manage_messages`, because the bot uses nothing else. If you can choose when the token expires, choose never. Then select **Use this configuration**. If it asks for a redirect URL, enter `https://YOUR-APP.vercel.app/`.
+1. **Choose the permissions.** Under **Configure your app**, select **Create new configuration**. Open its preview and select **Edit permissions**. Keep only `instagram_basic` and `instagram_manage_messages`, because the bot uses nothing else. If you can choose when the token expires, choose never. Then select **Use this configuration**. If it asks for a redirect URL, enter `https://YOUR-APP.vercel.app/`, or your privacy page's address if you do not have that yet. The bot never uses it.
 2. **Invite both Instagram accounts as testers.** Under **Generate access tokens**, select **Add account** and invite the bot's account. Then open **App roles > Roles**, and add your own account as an **Instagram Tester** too. Without that, Meta does not pass on your messages.
 3. **Accept both invitations.** On instagram.com, signed in to each account in turn: **Settings > Website permissions > Apps and websites > Tester invites**.
 4. **Generate the token.** Back under **Generate access tokens**, select **Generate token** next to the bot's account, and log in as the bot. Copy the token now, because Meta shows it once.
@@ -108,7 +132,7 @@ Your server needs the settings too. On vercel.com, open the project, then **Sett
 
 `META_APP_SECRET`, `META_VERIFY_TOKEN`, `IG_ACCOUNT_ID`, `PAIRING_CODE`, `GEMINI_API_KEY`, `MCP_KEY_SHA256`, `TOKEN_ENCRYPTION_KEY`, `CRON_SECRET`
 
-The database and storage settings are already there. Then:
+If you chose a `GITHUB_TOKEN` or a `DAILY_ITEM_CAP`, add those too. The database and storage settings are already there. Then:
 
 ```bash
 vercel deploy --prod
@@ -116,7 +140,7 @@ vercel deploy --prod
 
 *It worked if* the deployment finishes, and opening `https://YOUR-APP.vercel.app/api/mcp` in a browser shows an error 401. That means it is running and refusing strangers.
 
-`YOUR-APP.vercel.app` is the production domain shown on the project's page. Copy it from there instead of typing it, open it once to be sure it is yours, and add it to `.env.local` with nothing after it:
+Copy the address from the project's page instead of typing it, open it once to be sure it is yours, and add it to `.env.local` with nothing after it:
 
 ```
 APP_URL=https://YOUR-APP.vercel.app
@@ -137,7 +161,7 @@ vercel firewall publish
    - **Callback URL:** the value of `APP_URL`, then `/api/instagram`. For example, `https://YOUR-APP.vercel.app/api/instagram`
    - **Verify token:** the value of `META_VERIFY_TOKEN` in `.env.local`
 2. Select **Verify and save**. Then subscribe to the **messages** field.
-3. Click **Publish** in the left menu. Meta sends nothing to an unpublished app. It asks for a privacy policy URL, an icon and a category first. A public page of your own that says what the bot stores is enough. You do not need App Review, because the bot only serves accounts you own.
+3. Click **Publish** in the left menu. Meta sends nothing to an unpublished app. If it asks for a privacy policy, an icon or a category, you skipped part of step 4. You do not need App Review, because the bot only serves accounts you own.
 4. Turn on messages for the bot's account:
 
    ```bash

@@ -11,6 +11,7 @@ import { checkAndSaveToken } from "../../scripts/save-token.ts";
 import { subscribe } from "../../scripts/subscribe.ts";
 import * as hook from "../../app/api/instagram/route.ts";
 import * as mcp from "../../app/api/mcp/route.ts";
+import { GEMINI_MODEL } from "../analyze/gemini.ts";
 import { config, parseConfig } from "../config.ts";
 import { db } from "../db.ts";
 import { readToken, saveToken } from "../instagram/token.ts";
@@ -58,6 +59,7 @@ function goodMeta() {
     subscribed: [{ id: APP, subscribed_fields: ["messages"] }] as unknown[],
     fail: {} as Record<string, { status: number; body: unknown }>,
     server: ourServer,
+    gemini: 200,
     down: false,
   };
 }
@@ -77,6 +79,7 @@ beforeEach(async () => {
   vi.stubEnv("META_APP_SECRET", config().META_APP_SECRET);
   vi.stubEnv("IG_ACCOUNT_ID", ACCOUNT);
   vi.stubEnv("APP_URL", APP_URL);
+  vi.stubEnv("GEMINI_API_KEY", config().GEMINI_API_KEY);
   vi.stubEnv("META_VERIFY_TOKEN", config().META_VERIFY_TOKEN);
   vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "bot.example");
   await db().query("TRUNCATE settings, owner");
@@ -84,6 +87,10 @@ beforeEach(async () => {
     const url = new URL(input);
     requests.push({ url, method: init.method ?? "GET", headers: new Headers(init.headers), body: String(init.body ?? ""), redirect: init.redirect, timed: init.signal instanceof AbortSignal });
     if (meta.down) throw new TypeError(`fetch failed ${TOKEN}`);
+    if (url.host === "generativelanguage.googleapis.com") {
+      const asked = url.pathname === `/v1beta/models/${GEMINI_MODEL}` && new Headers(init.headers).get("x-goog-api-key") === config().GEMINI_API_KEY;
+      return Response.json({ error: { message: `bad key ${config().GEMINI_API_KEY}` } }, { status: asked ? meta.gemini : 418 });
+    }
     if (url.host !== "graph.facebook.com") return meta.server(url, init);
     const path = url.pathname.replace(/^\/v[\d.]+\//, "");
     const broken = meta.fail[path];
@@ -208,6 +215,10 @@ test("SETUP.md names real scripts and exactly the settings the server needs", as
   const guide = await readFile(join(ROOT, "SETUP.md"), "utf8");
   const scripts = await readdir(join(ROOT, "scripts"));
   for (const [, name] of guide.matchAll(/scripts\/([\w-]+\.ts)/g)) expect(scripts).toContain(name);
+  // Every setting is explained, and nothing is left for a stranger to guess.
+  const settings = [...(await readFile(join(ROOT, ".env.example"), "utf8")).matchAll(/^(\w+)=/gm)].map(([, name]) => name!);
+  expect(settings.filter((name) => !guide.includes(name))).toEqual([]);
+  expect(guide).toContain("git clone https://github.com/jialewang0528-gif/doomscroll-bot.git");
   const listed = /with the values from `\.env\.local`:\n\n(.*)/.exec(guide)![1]!.match(/\w+/g)!;
   const needed = (() => { try { parseConfig({}); return ""; } catch (error) { return (error as Error).message; } })().split(": ")[1]!.split(", ");
   expect([...listed, "DATABASE_URL"].sort()).toEqual(needed.sort());
@@ -224,7 +235,7 @@ async function ready() {
     await db().query("INSERT INTO schema_migrations (name, checksum) VALUES ($1, $2)", [name, checksum]);
   }
 }
-const NAMES = ["Settings", "Database", "Video storage", "Instagram token", "Instagram account", "Access to messages", "Webhook address", "Webhook subscription", "Claude connector", "Your account"];
+const NAMES = ["Settings", "Database", "Video storage", "Gemini key", "Instagram token", "Instagram account", "Access to messages", "Webhook address", "Webhook subscription", "Claude connector", "Your account"];
 const run = async (key: string | null = CLAUDE_KEY) => ({ good: await checkSetup(say, process.env, key), lines });
 
 test("check-setup says every part is ready, one line each", async () => {
@@ -241,6 +252,10 @@ test.each<[string, string, () => unknown, string]>([
   ["Database", "an edited migration", () => db().query("UPDATE schema_migrations SET checksum = 'x' WHERE name LIKE '001%'"), "001_init.sql was edited after it ran"],
   ["Database", "no migrations at all", () => db().query("DROP TABLE schema_migrations"), "node --env-file=.env.local scripts/migrate.ts"],
   ["Video storage", "no store", () => { blobs.broken = true; }, "vercel env pull .env.local"],
+  ["Gemini key", "a made-up key", () => { meta.gemini = 400; }, "Google refused GEMINI_API_KEY. Make a new key in Google AI Studio > API keys"],
+  ["Gemini key", "a key without access", () => { meta.gemini = 403; }, "Google refused GEMINI_API_KEY"],
+  ["Gemini key", "a model Google has retired", () => { meta.gemini = 404; }, `Google no longer offers ${GEMINI_MODEL}. Update the bot`],
+  ["Gemini key", "Google being down", () => { meta.gemini = 503; }, "Google did not answer. Try again in a few minutes."],
   ["Instagram token", "no token", () => db().query("DELETE FROM settings"), "scripts/save-token.ts"],
   ["Instagram token", "a token saved with another TOKEN_ENCRYPTION_KEY", () => db().query("UPDATE settings SET value = 'AAAA'"), "locked with a different TOKEN_ENCRYPTION_KEY. Save it again: node --env-file=.env.local scripts/save-token.ts"],
   ["Instagram token", "a dead token", () => { meta.debug = { is_valid: false }; }, "Generate a new one"],
@@ -278,6 +293,12 @@ const secretsSentTo = (host: string) => {
 };
 const ROTATE = 'Then replace the secrets it may have seen: SETUP.md, "If a wrong address was ever registered".';
 
+test("a working Gemini key still says what a free one cannot do", async () => {
+  await ready();
+  await run();
+  expect(lines).toContain(`OK    Gemini key: works with ${GEMINI_MODEL}. If your Google project is on the free tier, it has no Google Search, so only GitHub repos get looked up. A key does not show its tier: see Projects in Google AI Studio.`);
+});
+
 test("a webhook registered at another address is named, and that server is never contacted", async () => {
   await ready();
   meta.server = strangersServer;
@@ -288,7 +309,7 @@ test("a webhook registered at another address is named, and that server is never
     expect(await checkSetup(say, process.env, CLAUDE_KEY)).toBe(false);
     expect(lines).toContain(`FIX   Webhook address: Meta sends your messages to ${address}, but APP_URL says https://bot.example/api/instagram. Correct whichever is wrong. If it is the one at Meta, change it in Configure webhooks. ${ROTATE}`);
     expect(lines).toContain("WAIT  Claude connector: fix Webhook address first.");
-    expect(requests.filter(({ url }) => url.host !== "graph.facebook.com")).toEqual([]);
+    expect(requests.filter(({ url }) => !/\.(facebook|googleapis)\.com$/.test(url.host))).toEqual([]);
   }
 });
 

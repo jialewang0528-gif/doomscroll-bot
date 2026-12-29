@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, randomInt } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { GEMINI_MODEL } from "../src/analyze/gemini.ts";
 import { parseConfig } from "../src/config.ts";
 import { db } from "../src/db.ts";
 import { deleteVideo, loadVideo, saveVideo } from "../src/media/store.ts";
@@ -22,6 +23,10 @@ const WHERE: Record<string, string> = {
   GITHUB_TOKEN: "It is optional, so you can leave it empty.",
   DAILY_ITEM_CAP: "Use a whole number from 1 to 1000, or leave it empty.",
 };
+
+/** Never follows a redirect: whatever is sent is only for this address. Null means there was no answer. */
+const send = (url: URL, init: RequestInit = {}) =>
+  fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(15_000) }).catch(() => null);
 
 function badSettings(env: Env): string[] {
   const bad = [
@@ -54,6 +59,16 @@ async function storage(): Promise<string> {
   }
 }
 
+/** Asking about a model is free. */
+async function gemini(): Promise<string> {
+  const url = new URL(`https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}`);
+  const status = (await send(url, { headers: { "x-goog-api-key": process.env.GEMINI_API_KEY! } }))?.status ?? 0;
+  if ([400, 401, 403].includes(status)) throw new Stop("Google refused GEMINI_API_KEY. Make a new key in Google AI Studio > API keys, and put it in .env.local and in your host's settings.");
+  if (status === 404) throw new Stop(`Google no longer offers ${GEMINI_MODEL}. Update the bot: SETUP.md, "Update to a newer version".`);
+  if (status !== 200) throw new Stop("Google did not answer. Try again in a few minutes.");
+  return `works with ${GEMINI_MODEL}. If your Google project is on the free tier, it has no Google Search, so only GitHub repos get looked up. A key does not show its tier: see Projects in Google AI Studio.`;
+}
+
 async function token(): Promise<string> {
   const expiresAt = await tokenExpiry(await savedToken());
   if (!expiresAt) return "works and does not expire";
@@ -69,10 +84,6 @@ async function messageAccess(): Promise<string> {
 
 const REPLACE = 'Then replace the secrets it may have seen: SETUP.md, "If a wrong address was ever registered".';
 const PROOFS = 16;
-
-/** Never follows a redirect: whatever is sent is only for this address. Null means there was no answer. */
-const send = (url: URL, init: RequestInit = {}) =>
-  fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(15_000) }).catch(() => null);
 
 /**
  * Stops unless the server knows the app secret. It gets requests signed rightly or wrongly at random, and only our app
@@ -140,6 +151,7 @@ export async function checkSetup(say: Say, env: Env, key: string | null): Promis
   const checks: Check[] = [
     { name: "Database", needs: [], run: database },
     { name: "Video storage", needs: [], run: storage },
+    { name: "Gemini key", needs: [], run: gemini },
     { name: "Instagram token", needs: ["Database"], run: token },
     { name: "Instagram account", needs: ["Instagram token"], run: async () => `${await accountName(await savedToken())}, matches IG_ACCOUNT_ID` },
     { name: "Access to messages", needs: ["Instagram account"], run: messageAccess },
