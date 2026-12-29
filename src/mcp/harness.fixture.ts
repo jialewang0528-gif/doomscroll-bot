@@ -85,13 +85,14 @@ export type Seed = Partial<{
   sentAt: string; analysis: Partial<Analysis> | null; research: Research | null; searchText: string; blobPath: string;
 }>;
 
-/** search_text gets what the workflow is meant to put there: every readable part of the reel. */
+/** search_text gets the parts the workflow puts there: no steps and no messages. */
 export async function seed(item: Seed = {}): Promise<string> {
   const analysis = item.analysis === null ? null
     : { title: "A reel", summary: "About something.", speech: "", onScreenText: "", steps: [], mentions: [], ...item.analysis };
+  const names = [...(analysis?.mentions.flatMap(({ name, urlSeen }) => [name, urlSeen]) ?? []),
+    ...(item.research?.findings.flatMap(({ repos }) => repos.map(({ fullName }) => fullName)) ?? [])];
   const searchText = item.searchText ?? (analysis
-    ? [analysis.title, analysis.summary, analysis.speech, analysis.onScreenText, item.caption ?? "", ...analysis.steps, ...analysis.mentions.map((m) => m.name)].join("\n")
-    : item.caption ?? "");
+    ? [analysis.title, analysis.summary, ...names, item.caption, analysis.onScreenText, analysis.speech].join("\n") : "");
   const { rows } = await db().query<{ id: string }>(
     `INSERT INTO items (id, mid, attachment_index, content_key, kind, source_url, caption, sent_at, status, partial, blob_path, analysis, research, error_code, search_text)
      VALUES ($1, $2, 0, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING id`,

@@ -7,18 +7,17 @@ export const NOTE =
 const DRAFT_NOTE = " Speech and on-screen text were read from the video by a model and can contain mistakes.";
 
 const FAILURES: Record<ErrorCode, string> = {
-  video_unavailable: "Failed: Instagram did not hand over the video, so it could not be read.",
-  video_too_large: "Failed: the video is over the size limit, so it was not read.",
-  reader_failed: "Failed: the video reader could not process this reel.",
-  storage_failed: "Failed: the video could not be stored for reading.",
-  internal: "Failed: something went wrong on our side while reading this reel.",
+  video_unavailable: "Failed: Instagram did not hand over the video, so it could not be read. Sending the reel again retries it.",
+  video_too_large: "Failed: the video is over the size limit, so it was not read. A screen recording of the part that matters works instead.",
+  reader_failed: "Failed: the video reader could not process this reel. Sending the reel again retries it.",
+  storage_failed: "Failed: the video could not be stored for reading. Sending the reel again retries it.",
+  internal: "Failed: something went wrong on our side while reading this reel. Sending the reel again retries it.",
 };
-const RETRY = " Sending the same reel again retries it.";
 
 function statusNote(item: ItemRow, unreadable: boolean): string {
   if (item.status === "received") return "Not read yet: saved and waiting its turn. It may be waiting for the daily limit to reset.";
   if (item.status === "processing") return "Not finished: being read right now. Check again in a few minutes.";
-  if (item.status === "failed") return (FAILURES[item.error_code ?? "internal"] ?? FAILURES.internal) + RETRY;
+  if (item.status === "failed") return FAILURES[item.error_code ?? "internal"] ?? FAILURES.internal;
   if (unreadable) return "Finished, but some of its saved data is in an unexpected format and is left out.";
   if (item.partial) return "Partial: the video itself could not be read, so this comes from the caption. What was said or shown is missing.";
   return "Ready: fully read.";

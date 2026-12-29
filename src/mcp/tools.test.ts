@@ -172,8 +172,8 @@ describe("status is always plain (I6)", () => {
     const { reels } = await list();
     expect(ids({ reels })).toEqual([5, 4, 3, 2, 1].map(uuid));
     expect(reels.map((row) => row.status_note)).toEqual([
-      expect.stringMatching(/^Failed: something went wrong/), expect.stringMatching(/^Partial:/),
-      expect.stringMatching(/^Failed: the video is over the size limit.*Sending the same reel again/),
+      expect.stringMatching(/^Failed: something went wrong.*again retries it/), expect.stringMatching(/^Partial:/),
+      expect.stringMatching(/^Failed: the video is over the size limit.*screen recording/),
       expect.stringMatching(/^Not finished/), expect.stringMatching(/^Not read yet/),
     ]);
     expect(ids(await list({ status: "failed" }))).toEqual([5, 3].map(uuid));
