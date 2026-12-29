@@ -42,6 +42,7 @@ afterAll(async () => {
   await rm(folder, { recursive: true, force: true });
 });
 
+/** Where Postgres gives up. */
 const HARD = 1_048_575;
 const words = (count: number, make: (n: number) => string) => Array.from({ length: count }, (_, n) => make(n)).join(" ");
 const astral = (n: number) => String.fromCodePoint(0x20000 + (n % 40_000));
@@ -70,8 +71,10 @@ describe("002 on a database that already has reels", () => {
 });
 
 describe("saving never fails because of the index", () => {
-  const manyNames = (text: string) => ({ title: text, mentions: Array(50).fill({ name: text }) });
-  const manyRepos = (text: string) => ({ findings: Array(50).fill({ repos: Array(3).fill({ fullName: text }) }) });
+  // Each name is a different part of the text, so the names alone could fill the index too.
+  const part = (text: string, n: number) => text.slice(n * 5_000, (n + 1) * 5_000).toWellFormed();
+  const manyNames = (text: string) => ({ title: text, mentions: Array.from({ length: 50 }, (_, n) => ({ name: part(text, n) })) });
+  const manyRepos = (text: string) => ({ findings: Array.from({ length: 50 }, (_, n) => ({ repos: [{ fullName: part(text, n + 50) }] })) });
 
   test.each<[string, () => string]>([
     ["different four-byte words", () => words(200_000, (n) => astral(n) + astral(n * 7) + astral(n * 13))],
@@ -86,8 +89,8 @@ describe("saving never fails because of the index", () => {
     ["links", () => words(20_000, (n) => `https://github.com/o${n}/r.${n}?a=${n}&b#c`)],
   ])("%s, in every column at once", async (_name, make) => {
     const text = make();
-    const { bytes, ms } = await save(text, manyNames(text.slice(0, 20_000).toWellFormed()), manyRepos(text.slice(0, 20_000).toWellFormed()));
-    expect(bytes).toBeLessThan(HARD * 0.8);
+    const { bytes, ms } = await save(text, manyNames(text), manyRepos(text));
+    expect(bytes).toBeLessThan(HARD * 0.6);
     // Intake gives each statement 3 seconds.
     expect(ms).toBeLessThan(3_000);
   });
