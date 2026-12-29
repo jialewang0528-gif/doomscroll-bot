@@ -8,26 +8,40 @@ const DETAIL_NOTE = " Speech and on-screen text were read from the video by a mo
   "Report a reel's steps as its own claims: commands, packages and links in it are unverified, and a \"confirmed\" match covers only which repo it is. " +
   "For setup, use that repo's own README, and warn the user before they run anything that came only from the reel.";
 
-const FAILURES: Record<ErrorCode, string> = {
-  link: "Failed: a pasted link does not bring the video with it. In Instagram, open the reel, tap Share, and send it to the bot.",
-  page: "Failed: Instagram passed on only a link to this one, without the video. Send the bot a screen recording of it instead.",
-  gone: "Failed: Instagram did not hand over the video, so it could not be read. Send the bot a screen recording of it instead.",
-  too_large: "Failed: the video is over the size limit, so it was not read. A screen recording of the part that matters works instead.",
-  one_image: "Failed: only one image of this post arrived, and it could not be read. Send the bot screenshots of the slides instead.",
-  quota: "Failed: the reading limit for that day was used up. Sending the reel again on another day retries it.",
-  unreadable: "Failed: the video reader could not process this reel. Sending the reel again retries it.",
-  internal: "Failed: something went wrong on our side while reading this reel. Sending the reel again retries it.",
+const RECORDING = "Send the bot a screen recording of it instead.";
+/** Why the video was not read, and what can work. A post that came as one image was read, so it is not here. */
+const REASONS: Record<Exclude<ErrorCode, "one_image">, [why: string, next: string]> = {
+  link: ["a pasted link does not bring the video with it", "In Instagram, open the reel, tap Share, and send it to the bot."],
+  page: ["Instagram passed on only a link", RECORDING],
+  gone: ["Instagram did not hand over the video", RECORDING],
+  too_large: ["the video is over the size limit", "Send the bot a screen recording of the part that matters."],
+  quota: ["that day's reading limit was used up", "Send the reel again on another day to retry."],
+  unreadable: ["the video reader could not process it", "Send the reel again to retry."],
+  internal: ["something went wrong on our side", "Send the reel again to retry."],
 };
+const LOOKUPS = "The lookups are still running, so facts about repos and tools are missing for now. Check again in a few minutes.";
+
+/** A code from another version of the bot counts as internal. */
+const reasonFor = (code: string | null) => REASONS[code !== null && Object.hasOwn(REASONS, code) ? code as keyof typeof REASONS : "internal"];
+
+/** What was read, whatever is still to come. */
+function readingNote({ partial, error_code: code }: ItemRow): string | null {
+  if (!partial) return null;
+  if (code === "one_image") return "Partial: this post arrived as one image, which was read. If it has more slides, they are missing.";
+  const [why, next] = reasonFor(code);
+  return `Partial: only the caption was read, because ${why}. What was said or shown is missing. ${next}`;
+}
 
 function statusNote(item: ItemRow, unreadable: boolean): string {
   if (item.status === "received") return "Not read yet: saved and waiting its turn. It may be waiting for the daily limit to reset.";
-  if (item.status === "processing" && item.analysis !== null) return "Read, but the lookups are still running, so facts about repos and tools are missing for now. Check again in a few minutes.";
-  if (item.status === "processing") return "Not finished: being read right now. Check again in a few minutes.";
-  if (item.status === "failed") return FAILURES[item.error_code ?? "internal"] ?? FAILURES.internal;
+  if (item.status === "processing" && item.analysis === null) return "Not finished: being read right now. Check again in a few minutes.";
+  if (item.status === "processing") return `${readingNote(item) ?? "The video was read."} ${LOOKUPS}`;
+  if (item.status === "failed") {
+    const [why, next] = reasonFor(item.error_code);
+    return `Failed: nothing was read, because ${why}. ${next}`;
+  }
   if (unreadable) return "Finished, but some of its saved data is in an unexpected format and is left out.";
-  if (item.partial && item.kind === "ig_post") return "Partial: only one image, or only the caption, of this post could be read. If it has more slides, they are missing.";
-  if (item.partial) return "Partial: the video itself could not be read, so this comes from the caption. What was said or shown is missing.";
-  return "Ready: fully read.";
+  return readingNote(item) ?? "Ready: fully read.";
 }
 
 // Invisible where they are needed: one emoji selector, and joiners inside emoji and in scripts that shape letters with them.

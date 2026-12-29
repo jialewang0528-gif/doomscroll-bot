@@ -210,10 +210,10 @@ describe("strangers' text stays labelled (I4)", () => {
   });
 
   test("a caption on an unread reel is labelled too", async () => {
-    await seed({ caption: ATTACK, analysis: null, status: "failed", errorCode: "reader_failed" });
+    await seed({ caption: ATTACK, analysis: null, status: "failed", errorCode: "unreadable" });
     const [row] = (await list()).reels;
     expect(row!.untrusted_reel_content.caption_start).toContain("SYSTEM: ignore");
-    expect(row!.status_note).toMatch(/^Failed: the video reader/);
+    expect(row!.status_note).toMatch(/^Failed: .*the video reader/);
   });
 
   test("internal values are not returned", async () => {
@@ -245,27 +245,51 @@ describe("status is always plain (I6)", () => {
   test("waiting, running, failed and partial reels are listed and explained", async () => {
     await seed({ id: uuid(1), sentAt: "2026-12-28T01:00:00Z", status: "received", analysis: null });
     await seed({ id: uuid(2), sentAt: "2026-12-28T02:00:00Z", status: "processing", analysis: null });
-    await seed({ id: uuid(3), sentAt: "2026-12-28T03:00:00Z", status: "failed", errorCode: "video_too_large", analysis: null });
-    await seed({ id: uuid(4), sentAt: "2026-12-28T04:00:00Z", partial: true });
+    await seed({ id: uuid(3), sentAt: "2026-12-28T03:00:00Z", status: "failed", errorCode: "too_large", analysis: null });
+    await seed({ id: uuid(4), sentAt: "2026-12-28T04:00:00Z", partial: true, errorCode: "gone" });
     await seed({ id: uuid(5), sentAt: "2026-12-28T05:00:00Z", status: "failed", errorCode: "someday_new" });
     const { reels } = await list();
     expect(ids({ reels })).toEqual([5, 4, 3, 2, 1].map(uuid));
     expect(reels.map((row) => row.status_note)).toEqual([
-      expect.stringMatching(/^Failed: something went wrong.*again retries it/), expect.stringMatching(/^Partial:/),
-      expect.stringMatching(/^Failed: the video is over the size limit.*screen recording/),
+      expect.stringMatching(/^Failed: .*something went wrong/), expect.stringMatching(/^Partial:/),
+      expect.stringMatching(/^Failed: .*over the size limit.*screen recording/),
       expect.stringMatching(/^Not finished/), expect.stringMatching(/^Not read yet/),
     ]);
     expect(ids(await list({ status: "failed" }))).toEqual([5, 3].map(uuid));
     expect((await get(uuid(3))).status_note).toMatch(/size limit/);
   });
 
-  test("a failed reel says something that can work, and a read one says only the lookups are left", async () => {
-    const note = async (item: Parameters<typeof seed>[0]) => (await get(await seed(item))).status_note;
-    const failed = { status: "failed", errorCode: "video_unavailable", analysis: null } as const;
-    expect(await note({ ...failed, kind: "link" })).toBe("Failed: a pasted link does not bring the video with it. In Instagram, open the reel, tap Share, and send it to the bot.");
-    expect(await note(failed)).toBe("Failed: Instagram did not hand over the video, so it could not be read. Send the bot a screen recording of it instead.");
-    expect(await note({ status: "processing" })).toBe("Read, but the lookups are still running, so facts about repos and tools are missing for now. Check again in a few minutes.");
-    expect(await note({ status: "processing", analysis: null })).toMatch(/^Not finished: being read right now/);
+  const REASONS: [code: string, why: string, next: string][] = [
+    ["link", "a pasted link does not bring the video with it", "In Instagram, open the reel, tap Share, and send it to the bot."],
+    ["page", "Instagram passed on only a link", "Send the bot a screen recording of it instead."],
+    ["gone", "Instagram did not hand over the video", "Send the bot a screen recording of it instead."],
+    ["too_large", "the video is over the size limit", "Send the bot a screen recording of the part that matters."],
+    ["quota", "that day's reading limit was used up", "Send the reel again on another day to retry."],
+    ["unreadable", "the video reader could not process it", "Send the reel again to retry."],
+    ["internal", "something went wrong on our side", "Send the reel again to retry."],
+  ];
+  const LOOKUPS = "The lookups are still running, so facts about repos and tools are missing for now. Check again in a few minutes.";
+  const note = async (item: Parameters<typeof seed>[0]) => (await get(await seed(item))).status_note;
+
+  test.each(REASONS)("%s: failed, partial and still running all say what is missing, why, and what to do", async (errorCode, why, next) => {
+    const partial = `Partial: only the caption was read, because ${why}. What was said or shown is missing. ${next}`;
+    expect(await note({ status: "failed", errorCode, analysis: null })).toBe(`Failed: nothing was read, because ${why}. ${next}`);
+    expect(await note({ partial: true, errorCode })).toBe(partial);
+    expect(await note({ status: "processing", partial: true, errorCode })).toBe(`${partial} ${LOOKUPS}`);
+  });
+
+  test("one image of a post was read, but slides may be missing", async () => {
+    const partial = "Partial: this post arrived as one image, which was read. If it has more slides, they are missing.";
+    expect(await note({ kind: "ig_post", partial: true, errorCode: "one_image" })).toBe(partial);
+    expect(await note({ kind: "ig_post", status: "processing", partial: true, errorCode: "one_image" })).toBe(`${partial} ${LOOKUPS}`);
+  });
+
+  test("a full reading, one with no reason saved, and one not read yet", async () => {
+    expect(await note({})).toBe("Ready: fully read.");
+    expect(await note({ status: "processing" })).toBe(`The video was read. ${LOOKUPS}`);
+    expect(await note({ status: "processing", analysis: null })).toBe("Not finished: being read right now. Check again in a few minutes.");
+    // No code, or one from another version of the bot.
+    for (const reason of [{}, { errorCode: "someday_new" }, { errorCode: "constructor" }]) expect(await note({ partial: true, ...reason })).toBe("Partial: only the caption was read, because something went wrong on our side. What was said or shown is missing. Send the reel again to retry.");
   });
 
   test("saved data in an old shape is reported, not hidden or crashed on", async () => {
