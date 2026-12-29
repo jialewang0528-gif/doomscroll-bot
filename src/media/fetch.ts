@@ -8,7 +8,7 @@ const PAGE_HOSTS = ["instagram.com", "instagr.am"];
 const MAX_REDIRECTS = 3;
 export const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 
-export type MediaType = "video/mp4" | "video/mov" | "image/jpeg" | "image/png" | "image/webp" | "image/heic";
+export type MediaType = "video/mp4" | "video/mov" | "image/jpeg" | "image/png" | "image/webp";
 export type Media = { bytes: Buffer; type: MediaType };
 type Options = { fetchFn?: typeof fetch; maxBytes?: number; timeoutMs?: number };
 
@@ -25,12 +25,7 @@ export function classifyUrl(raw: string): "media" | "page" | "blocked" {
 
 function typeFromBytes(bytes: Buffer): MediaType | null {
   const ascii = (from: number, to: number) => bytes.toString("latin1", from, to);
-  if (ascii(4, 8) === "ftyp") {
-    const brand = ascii(8, 12);
-    if (["heic", "heix", "mif1", "msf1"].includes(brand)) return "image/heic";
-    if (brand.startsWith("avi")) return null;
-    return brand === "qt  " ? "video/mov" : "video/mp4";
-  }
+  if (ascii(4, 8) === "ftyp") return ascii(8, 12) === "qt  " ? "video/mov" : "video/mp4";
   if (bytes.length > 3 && bytes.readUIntBE(0, 3) === 0xffd8ff) return "image/jpeg";
   if (ascii(0, 8) === "\x89PNG\r\n\x1a\n") return "image/png";
   if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";

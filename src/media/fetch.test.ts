@@ -163,11 +163,28 @@ describe("what the response is", () => {
     await expect(fetchMedia(OK_URL, { fetchFn: async () => reply(MP4, "image/png") })).rejects.toMatchObject({ retry: "never" });
   });
 
-  test("images and unlabelled mp4 are accepted", async () => {
-    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(20)]);
-    expect(await fetchMedia(OK_URL, { fetchFn: async () => reply(jpeg, "image/jpeg") })).toMatchObject({ type: "image/jpeg" });
-    expect(await fetchMedia(OK_URL, { fetchFn: async () => reply(MP4, "application/octet-stream") })).toMatchObject({ type: "video/mp4" });
+  test.each([
+    ["image/jpeg", Buffer.from([0xff, 0xd8, 0xff, 0xe0]), "image/jpeg"],
+    ["image/png", Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), "image/png"],
+    ["image/webp", Buffer.from("RIFF1234WEBP"), "image/webp"],
+    ["video/quicktime", Buffer.from("1234ftypqt  "), "video/mov"],
+    ["application/octet-stream", MP4, "video/mp4"],
+  ])("%s with matching bytes is accepted", async (header, bytes, type) => {
+    expect(await fetchMedia(OK_URL, { fetchFn: async () => reply(bytes, header) })).toMatchObject({ type });
   });
+
+  test("an empty answer is a failure", async () => {
+    await expect(fetchMedia(OK_URL, { fetchFn: async () => reply(null, "video/mp4") })).rejects.toMatchObject({ message: "media_empty" });
+  });
+
+  test.each([[200, "text/html", {}], [302, "text/plain", { location: "https://evil.com" }], [500, "text/plain", {}]])(
+    "a body we do not want (HTTP %i) is closed, not left open",
+    async (status, type, headers) => {
+      const cancel = vi.fn();
+      await fetchMedia(OK_URL, { fetchFn: async () => reply(new ReadableStream({ cancel }), type, status, headers) }).catch(() => {});
+      expect(cancel).toHaveBeenCalledTimes(1);
+    },
+  );
 
   test.each([[403, "never"], [404, "never"], [410, "never"], [429, "wait"], [500, "wait"], [503, "wait"]])(
     "HTTP %i is retried: %s",

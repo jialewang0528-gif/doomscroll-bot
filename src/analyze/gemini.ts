@@ -28,7 +28,6 @@ const Interaction = z.object({
   steps: z.array(z.object({
     type: z.string(),
     content: z.array(z.object({
-      type: z.string(),
       text: z.string().optional(),
       annotations: z.array(z.object({ type: z.string(), url: z.string().optional() })).optional(),
     })).optional(),
@@ -85,11 +84,11 @@ export async function askGemini({ system, input, schema, search, signal = AbortS
 
 /** Parses JSON that the model wrote. Anything unexpected is a failure, never a guess. */
 export function parseReply<T>(schema: z.ZodType<T>, text: string): T {
-  let json: unknown;
+  let json: unknown = null;
   try {
     json = JSON.parse(text);
   } catch {
-    throw new Failure("gemini_bad_json", "again");
+    // null fits none of the schemas, so it is refused below.
   }
   const parsed = schema.safeParse(json);
   if (!parsed.success) throw new Failure("gemini_bad_shape", "again");
@@ -204,7 +203,6 @@ async function waitUntilActive(file: UploadedFile, signal: AbortSignal, fetchFn:
   let state = file.state;
   while (state !== "ACTIVE") {
     if (state === "FAILED") throw new Failure("gemini_file_failed", "again");
-    signal.throwIfAborted();
     await new Promise((resolve) => setTimeout(resolve, pollMs));
     const response = await fetchFn(`${API}/v1beta/${file.name}`, { redirect: "error", headers: keyHeader(), signal });
     if (!response.ok) throw await errorFrom(response);

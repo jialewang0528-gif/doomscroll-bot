@@ -66,3 +66,20 @@ test("whatever never works, the item fails with its own reason and one reply", a
   for (const { text } of world.messages) expect(text).toMatch(/Send/);
   expect(world.blobs.size).toBe(0);
 });
+
+test("the ending waits for our own database, longer than any other step", async () => {
+  const id = await addItem({ sourceUrl: null });
+  let failures = 0;
+  world.onEffect = async ({ when, body }) => {
+    if (when === "before" && body.includes("FOR UPDATE") && failures++ < 13) throw new Error("connection refused");
+  };
+  await run(id);
+  expect(await readItem(id)).toMatchObject({ status: "ready" });
+  expect(world.messages).toHaveLength(1);
+});
+
+test("a caption is tried five times", async () => {
+  world.override = (url) => (isGemini(url) ? down() : null);
+  await run(await addItem({ sourceUrl: null }));
+  expect(world.asks).toHaveLength(5);
+});

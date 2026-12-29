@@ -2,26 +2,25 @@ import { BlobNotFoundError, del, get, put } from "@vercel/blob";
 import { Failure, guarded } from "./failure.ts";
 import { MAX_VIDEO_BYTES, readCapped, type Media, type MediaType } from "./fetch.ts";
 
-const TIMEOUT_MS = 100_000;
-const MULTIPART_FROM_BYTES = 20 * 1024 * 1024;
+/** Short, because the reply waits for it and the copy is only needed for a retry. */
+const SAVE_TIMEOUT_MS = 30_000;
 
 /** The attempt is in the path so an old run's cleanup cannot delete a newer run's video. */
 export function videoPath(itemId: string, attempt: number): string {
   return `reels/${itemId}/${attempt}`;
 }
 
-export async function saveVideo(path: string, { bytes, type }: Media): Promise<void> {
+export async function saveVideo(path: string, { bytes, type }: Media, timeoutMs = SAVE_TIMEOUT_MS): Promise<void> {
   await guarded("blob", () =>
     put(path, bytes, {
       access: "private",
       allowOverwrite: true,
-      addRandomSuffix: false,
       contentType: type,
-      multipart: bytes.length > MULTIPART_FROM_BYTES,
+      // The default would keep it in caches for a month after we delete it.
       cacheControlMaxAge: 60,
       // Storage deletes it by itself if every cleanup of ours fails.
       ttlDays: 1,
-      abortSignal: AbortSignal.timeout(TIMEOUT_MS),
+      abortSignal: AbortSignal.timeout(timeoutMs),
     }),
   );
 }

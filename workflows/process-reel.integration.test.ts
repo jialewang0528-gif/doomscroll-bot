@@ -45,6 +45,31 @@ describe("a normal reel", () => {
   });
 });
 
+describe("work already paid for", () => {
+  test.each([["a video", undefined, 3], ["a caption", null, 3]] as const)("a crash right after %s was read does not read it again", async (_name, sourceUrl, asks) => {
+    const id = await addItem(sourceUrl === null ? { sourceUrl } : {});
+    let crashed = false;
+    world.onEffect = async ({ when, body }) => {
+      if (crashed || when !== "after" || !body.includes("SET analysis = $3")) return;
+      crashed = true;
+      throw new Error("crash");
+    };
+    await run(id);
+    expect(crashed).toBe(true);
+    expect(world.asks).toHaveLength(asks);
+  });
+});
+
+test("a copy that is still being saved is waited for, so cleaning up cannot miss it", async () => {
+  world.onEffect = async ({ url, when }) => {
+    if (when === "before" && url?.hostname === "vercel.com" && url.searchParams.has("pathname")) await new Promise((resolve) => setTimeout(resolve, 300));
+  };
+  await run(await addItem());
+  expect(world.requests.some((url) => url.searchParams.has("pathname"))).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(world.blobs.size).toBe(0);
+});
+
 describe("an unsend or a newer attempt midway", () => {
   /** Runs `act` once, at each point of a run in turn. Points inside a transaction are moved to just after it. */
   async function atEveryPoint(act: (id: string) => Promise<unknown>, check: (id: string, where: string, replyDecided: boolean) => Promise<void>) {
@@ -111,6 +136,25 @@ describe("an unsend or a newer attempt midway", () => {
     expect(world.messages).toHaveLength(1);
     expect((await db().query("SELECT reply_key FROM replies")).rows).toEqual([{ reply_key: `item:${id}:2` }]);
     expect(world.blobs.size).toBe(0);
+  });
+
+  test("an ending that the daily job gave is never changed", async () => {
+    const id = await addItem();
+    world.onEffect = async ({ url, when }) => {
+      if (when === "before" && url && isGemini(url)) await db().query("UPDATE items SET status = 'failed', error_code = 'internal' WHERE id = $1", [id]);
+    };
+    await run(id);
+    expect(await readItem(id)).toMatchObject({ status: "failed", error_code: "internal", analysis: null });
+  });
+
+  test("a new attempt reads the video if the last one only got the caption, and keeps a full reading", async () => {
+    const readBefore = JSON.stringify({ ...READING, title: "From before" });
+    for (const [partial, title] of [[true, READING.title], [false, "From before"]] as const) {
+      const id = await addItem();
+      await db().query("UPDATE items SET attempt = 2, status = 'received', partial = $2, analysis = $3 WHERE id = $1", [id, partial, readBefore]);
+      await run(id, 2);
+      expect(await readItem(id)).toMatchObject({ status: "ready", partial: false, analysis: { title } });
+    }
   });
 
   test("a new attempt after a failure runs and replies once more", async () => {

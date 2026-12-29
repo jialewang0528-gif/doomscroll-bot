@@ -26,15 +26,15 @@ type Stage<T> = {
 const TRIES_AGAIN = 2;
 
 /** Errors from Postgres and from our own bugs carry details, so only a code leaves this file. */
-function asFailure(error: unknown): Failure {
+export function asFailure(error: unknown): Failure {
   if (error instanceof Failure) return error;
   const badData = error instanceof Error && "code" in error && /^(22|23|42)/.test(String(error.code));
-  const ourBug = error instanceof TypeError || error instanceof RangeError || error instanceof z.ZodError;
+  const ourBug = error instanceof TypeError || error instanceof z.ZodError;
   return badData || ourBug ? new Failure("internal_error", "again") : new Failure("database_unreachable", "wait");
 }
 
 /** Tests set STAGE_RETRY_DELAY_MS so they do not wait for hours. */
-function retryAfterMs(seconds: number): number {
+export function retryAfterMs(seconds: number): number {
   return Number(process.env.STAGE_RETRY_DELAY_MS ?? seconds * 1000);
 }
 
@@ -172,10 +172,10 @@ async function settle(itemId: string, attempt: number, problem: ErrorCode): Prom
 }
 
 const FAILURE_REPLIES: Record<ErrorCode, string> = {
-  video_unavailable: "I couldn't open that video, and it had no caption to save. Send me a screen recording of it instead.",
+  video_unavailable: "I couldn't open that one, and it had no caption to save. Send me a screen recording of it instead.",
   video_too_large: "That video is too big for me (over 100 MB). Send me a screen recording of the part you want.",
-  reader_failed: "I couldn't read that video. Send it again to retry.",
-  storage_failed: "I couldn't store that video to read it. Send it again in a while to retry.",
+  reader_failed: "I couldn't read that one. Send it again to retry, or send a screen recording.",
+  storage_failed: "I couldn't store that one. Send it again to retry.",
   internal: "Something broke on my side. Send it again to retry.",
 };
 
