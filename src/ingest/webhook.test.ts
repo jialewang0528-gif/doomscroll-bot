@@ -85,14 +85,8 @@ test("an oversized body is cut off while streaming, whatever its declared length
   const endless = new ReadableStream<Uint8Array>({
     pull(controller) { sent += 65_536; controller.enqueue(new Uint8Array(65_536)); },
   });
-  expect((await post(endless, "sha256=00")).status).toBe(413);
-  expect(sent).toBeLessThan(1024 * 1024 + 5 * 65_536);
-});
-
-test("exactly one megabyte is still accepted", async () => {
-  const body = `${JSON.stringify(delivery())}`.padEnd(1024 * 1024, " ");
-  expect((await post(body, sign(body))).status).toBe(200);
-  expect((await post(`${body} `, sign(`${body} `))).status).toBe(413);
+  expect((await post(endless, sign("forged"))).status).toBe(413);
+  expect(sent).toBeLessThan(4.5 * 1024 * 1024 + 5 * 65_536);
 });
 
 test("signed bytes that are not JSON are acknowledged, because a retry would bring the same bytes", async () => {

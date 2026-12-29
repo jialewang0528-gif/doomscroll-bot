@@ -4,11 +4,15 @@ import { readBody } from "../../../src/ingest/body.ts";
 import { within } from "../../../src/ingest/deadline.ts";
 import { parseEvents, parseJson } from "../../../src/ingest/parse.ts";
 import { receive, type Reply } from "../../../src/ingest/receive.ts";
-import { sameSecret, validSignature } from "../../../src/ingest/signature.ts";
+import { looksSigned, sameSecret, validSignature } from "../../../src/ingest/signature.ts";
 import { sendReply } from "../../../src/instagram/send.ts";
 import { startProcessing } from "../../../src/start.ts";
 
-const MAX_BODY_BYTES = 1024 * 1024;
+/**
+ * Vercel passes on at most 4.5 MB and refuses the rest itself. Refusing anything smaller here would lose a whole batch,
+ * because Meta would send the same one again until it gives up.
+ */
+const MAX_BODY_BYTES = 4.5 * 1024 * 1024;
 /** Meta gives up at 5 seconds. Answering 500 before that gets the delivery sent again. */
 const ANSWER_WITHIN_MS = 4000;
 
@@ -34,9 +38,11 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 async function handle(request: Request): Promise<number> {
+  const signature = request.headers.get("x-hub-signature-256");
+  if (!looksSigned(signature)) return 401;
   const body = await readBody(request, MAX_BODY_BYTES);
   if (!body) return 413;
-  if (!validSignature(body, request.headers.get("x-hub-signature-256"), config().META_APP_SECRET)) return 401;
+  if (!validSignature(body, signature, config().META_APP_SECRET)) return 401;
 
   let json: unknown;
   try {

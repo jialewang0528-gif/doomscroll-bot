@@ -42,7 +42,7 @@ describe("strange requests", () => {
   test("a body that never ends is given up on in time, and leaves nothing", async () => {
     const drip = new ReadableStream<Uint8Array>({ async pull(controller) { await wait(300); controller.enqueue(new Uint8Array(1)); } });
     const began = Date.now();
-    expect((await post(drip, { "x-hub-signature-256": "sha256=00" })).status).toBe(500);
+    expect((await post(drip, { "x-hub-signature-256": sign("forged") })).status).toBe(500);
     expect(Date.now() - began).toBeLessThan(4800);
     expect(errors.mock.calls).toEqual([["webhook_not_saved"]]);
     expect(await items()).toEqual([]);
@@ -62,6 +62,18 @@ describe("strange requests", () => {
     expect((await post(bomb, { ...headers, "x-hub-signature-256": "sha256=00" })).status).toBe(401);
     expect((await post(bomb, { ...headers, "x-hub-signature-256": sign(bomb) })).status).toBe(200);
     expect(errors.mock.calls).toEqual([["webhook_invalid_json"]]);
+  });
+
+  test("without a well-formed signature the body is never read, and a forged one never reaches the database", async () => {
+    const trips = vi.spyOn(pg.Client.prototype, "query");
+    let read = 0;
+    const big = () => new ReadableStream<Uint8Array>({ pull(controller) { read++; controller.enqueue(new Uint8Array(65_536)); } }, { highWaterMark: 0 });
+    for (const headers of [{}, { "x-hub-signature-256": "sha256=00" }]) expect((await post(big(), headers)).status).toBe(401);
+    expect(read).toBe(0);
+    const answers = await Promise.all(Array.from({ length: 50 }, () => post(big(), { "x-hub-signature-256": sign("forged") })));
+    expect(answers.every(({ status }) => status === 413)).toBe(true);
+    expect(trips).not.toHaveBeenCalled();
+    trips.mockRestore();
   });
 
   test("two signature headers are refused, even when one or both are right", async () => {
@@ -86,6 +98,20 @@ describe("huge batches", () => {
     trips.mockRestore();
     expect(await items()).toHaveLength(1000);
     expect(runner.runs).toHaveLength(50);
+  });
+
+  test("a thousand events filling the largest body Vercel passes on are saved and answered in time", async () => {
+    const LARGEST = 4.5 * 1024 * 1024;
+    const events = many(1000);
+    const room = Math.floor((LARGEST - JSON.stringify(delivery(...events)).length) / 1000) - 20;
+    const body = JSON.stringify(delivery(...events.map((event) => ({ ...event, message: { ...event.message, text: "n".repeat(room) } })))).padEnd(LARGEST);
+    expect(body).toHaveLength(LARGEST);
+    const began = Date.now();
+    expect((await post(body, { "x-hub-signature-256": sign(body) })).status).toBe(200);
+    expect(Date.now() - began).toBeLessThan(4800);
+    expect(await items()).toHaveLength(1000);
+    expect((await everyRow()).messages).toHaveLength(1000);
+    expect((await post(`${body} `, { "x-hub-signature-256": sign(`${body} `) })).status).toBe(413);
   });
 
   test("a thousand strangers cost one look at the owner", async () => {
