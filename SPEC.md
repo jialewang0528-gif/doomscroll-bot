@@ -1,0 +1,79 @@
+# Doomscroll Bot: spec
+
+## The one test that matters
+Michael is watching a reel in the Instagram app. He taps share, taps this account the way he would tap a friend, and sends.
+He does nothing else. The account DMs back one line. He opens Claude on any device, asks about it, and Claude knows
+what was said, what was on screen, what the caption said, which repo or tool it was, and any message he typed with it.
+
+If any step needs a copied link, another app, or his Mac to be awake, the build has failed.
+
+## Decisions (Michael, 2026-12-29)
+- Only Michael can use it. Every other sender is ignored and none of their content is stored.
+- Each reel is fully read AND researched before he opens Claude.
+- Everything runs in the cloud.
+- The account replies with one short confirmation, or one clear failure line.
+- Official Meta API only. No Instagram password, private API, or scraping, ever.
+
+## Flow
+1. Meta POSTs the DM to `/api/instagram`.
+2. Verify signature on the raw bytes, check sender, save to Postgres, start the workflow, then return 200.
+3. Workflow: copy video to private storage -> read it (Gemini) -> research it (GitHub + Google Search grounding) -> save -> reply -> delete video.
+4. Claude reads the results through `/api/mcp`.
+
+## Invariants (each needs a test that fails when the code is broken on purpose)
+- I1 **No silent loss.** 200 is returned only after the item is committed AND its workflow is started. Otherwise 500, so Meta retries.
+- I2 **No duplicates.** Redelivery, concurrent delivery, or reordering of the same message yields one item, one run, at most one reply.
+- I3 **Only the owner.** A bad signature gets 401. A valid delivery from a non-owner gets 200, and stores and starts nothing.
+- I4 **Reels are data, not orders.** Text from a reel never selects a URL to fetch, a tool to call, or a recipient. MCP output labels it untrusted.
+- I5 **No SSRF.** Media is fetched only over https from an exact Meta host allowlist, rechecked on every redirect, with byte and time caps.
+- I6 **Always an ending.** Every item reaches `ready` or `failed` with a reason. A partial result (caption only) is saved and says it is partial.
+- I7 **MCP is private and read-only.** No valid key, no response body beyond 401. No tool writes, deletes, or sends.
+- I8 **Secrets never appear** in logs, errors, MCP output, or git. Missing config stops the app at startup.
+- I9 **Unsend means delete.** If Michael unsends a DM, its item, messages and video are deleted, even if the unsend arrives first.
+- I10 **Cost is capped.** A daily item cap and per-video size cap. Over the cap, items are saved and wait. They are not dropped.
+
+## Unknown until a real DM is recorded
+Reports disagree on whether `payload.url` for `ig_reel` is an mp4 on Meta's CDN or an instagram.com page.
+- Parse both. Branch on the host and the response's content type, never on an assumption.
+- If it is only a page link: do NOT scrape. Save the caption, research from it, and mark the item partial.
+- The first real payload is recorded, scrubbed, and becomes a test fixture. Depth promised to Michael is confirmed only then.
+
+## Owner pairing
+Meta gives each sender an app-scoped ID that is not known in advance. Michael DMs a one-time code (`PAIRING_CODE`).
+The first sender with the exact code becomes the owner, in one atomic insert. After that the code does nothing.
+
+## Data
+- `owner`: one row at most. sender_id, paired_at.
+- `messages`: mid (unique), text, sent_at. Text Michael typed. Joined to a reel at read time when sent within 2 minutes of it.
+- `items`: id, mid + attachment_index (unique), content_key (unique), kind, source_url, caption, sent_at,
+  status (`received` `processing` `ready` `failed`), partial, blob_path, analysis, research, error_code, reply_claimed_at.
+- `deleted_mids`: mid. Makes an unsend win over a late delivery.
+- `settings`: the Instagram token, encrypted with AES-256-GCM, and its expiry.
+
+Sending the same reel again replies "Already saved", or retries it if it failed before.
+
+## Replies
+The send is claimed in the database before calling Meta. If the outcome is unclear, it is not resent: a missing reply is
+better than a double one, and the item is still visible in Claude.
+
+## Research rules
+- GitHub facts come from api.github.com only: stars, age, last push, license, archived, fork, owner age.
+- Report signals, never "safe". State when the match is uncertain. List the top candidates instead of guessing.
+- Nothing from a repo is ever installed or run.
+
+## MCP tools (all read-only)
+- `reels_list`: newest first, filter by status and date, paginated.
+- `reels_search`: full-text over speech, on-screen text, caption, tools, and his messages.
+- `reels_get`: everything about one reel.
+
+Auth: a 256-bit random key in the `Authorization` header. The server holds only its SHA-256 and compares in constant time.
+
+## Daily job
+Refresh the Instagram token (it dies for good after 60 days), restart stuck items, run items held by the cap, delete leftover videos.
+
+## Honest limits
+- Meta can drop a delivery before it reaches us. If that happens there is no reply, which is his signal.
+- After about an hour of continuous failure Meta unsubscribes the webhook, and it must be turned back on.
+- Group chats, disappearing media, and reels the creator blocked from sharing do not work.
+- The video reader can mishear or misread. Its output is a draft, not a source of truth.
+- No code can be proven 100% bug-free. The claim is: every invariant above is tested, attacked, and reported on.
