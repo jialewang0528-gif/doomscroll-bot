@@ -4,7 +4,7 @@ import { parseEvents } from "./parse.ts";
 import { ACCOUNT, delivery, OWNER } from "./payloads.fixture.ts";
 import { receive, type Reply, type StartRun } from "./receive.ts";
 
-const TABLES = ["owner", "messages", "deleted_mids", "items", "replies", "settings"];
+const TABLES = ["owner", "messages", "deleted_mids", "items", "item_messages", "replies", "settings"];
 
 /** Behaves like startProcessing: an attempt runs once however often it is asked for. */
 export function fakeRunner() {
