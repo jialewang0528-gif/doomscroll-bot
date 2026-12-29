@@ -17,7 +17,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 test("a video is stored privately, at a path the run can work out again", async () => {
   respond = () => Response.json({ url: "x", downloadUrl: "x", pathname: "x", contentType: "video/mp4", contentDisposition: "", etag: "e" });
-  await saveVideo(videoPath("item", 2), Buffer.from("v"), "video/mp4");
+  await saveVideo(videoPath("item", 2), { bytes: Buffer.from("v"), type: "video/mp4" });
   const headers = new Headers(calls[0]!.init?.headers);
   expect(calls[0]!.url).toContain(encodeURIComponent("reels/item/2"));
   expect(headers.get("x-vercel-blob-access")).toBe("private");

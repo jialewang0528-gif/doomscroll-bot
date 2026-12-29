@@ -19,9 +19,11 @@ export function targetsIn(analysis: Analysis, caption: string | null): Target[] 
   const written = repoUrlsIn(`${analysis.onScreenText}\n${caption ?? ""}`);
   const targets: Target[] = written.map((ref) => ({ mention: `${ref.owner}/${ref.name}`, ref, where: "github" }));
   for (const { name, kind, urlSeen } of analysis.mentions) {
-    const ref = parseRepo(urlSeen) ?? (kind === "github_repo" ? parseRepo(name) : null);
+    // A GitLab or Hugging Face address must not be looked up under the same name on GitHub.
+    const onGitHub = kind === "github_repo" && (!urlSeen || !urlSeen.includes(".") || /(?:^|\/\/|www\.)github\.com(?:\/|$)/i.test(urlSeen));
+    const ref = parseRepo(urlSeen) ?? (onGitHub ? parseRepo(name) : null);
     if (ref) targets.push({ mention: name, ref, where: "github" });
-    else if (kind === "github_repo") targets.push({ mention: name, ref: null, where: "github" });
+    else if (onGitHub) targets.push({ mention: name, ref: null, where: "github" });
     else if (kind !== "other") targets.push({ mention: name, ref: null, where: "web" });
   }
   const seen = new Set<string>();

@@ -1,6 +1,7 @@
 import * as z from "zod";
 import { config } from "../config.ts";
 import { Failure, guarded, httpFailure } from "../media/failure.ts";
+import type { Media } from "../media/fetch.ts";
 import { Analysis } from "../types.ts";
 import { storable } from "./text.ts";
 
@@ -220,8 +221,8 @@ async function deleteUpload(file: UploadedFile, fetchFn: typeof fetch): Promise<
 type ReadOptions = { signal?: AbortSignal; fetchFn?: typeof fetch; pollMs?: number };
 
 /** High resolution costs four times the tokens, and is what makes small on-screen text readable. */
-export async function readMedia(bytes: Buffer, type: string, caption: string | null, options: ReadOptions = {}): Promise<Analysis> {
-  const { signal = AbortSignal.timeout(200_000), fetchFn = fetch, pollMs = 2000 } = options;
+export async function readMedia({ bytes, type }: Media, caption: string | null, options: ReadOptions = {}): Promise<Analysis> {
+  const { signal = AbortSignal.timeout(180_000), fetchFn = fetch, pollMs = 1000 } = options;
   const part = (source: object): Content => type.startsWith("image/")
     ? { type: "image", mime_type: type, resolution: "high", ...source }
     : { type: "video", mime_type: type, resolution: "high", processing: "static", ...source };

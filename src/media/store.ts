@@ -1,6 +1,6 @@
 import { BlobNotFoundError, del, get, put } from "@vercel/blob";
 import { Failure, guarded } from "./failure.ts";
-import { MAX_VIDEO_BYTES, readCapped, type MediaType } from "./fetch.ts";
+import { MAX_VIDEO_BYTES, readCapped, type Media, type MediaType } from "./fetch.ts";
 
 const TIMEOUT_MS = 100_000;
 const MULTIPART_FROM_BYTES = 20 * 1024 * 1024;
@@ -10,7 +10,7 @@ export function videoPath(itemId: string, attempt: number): string {
   return `reels/${itemId}/${attempt}`;
 }
 
-export async function saveVideo(path: string, bytes: Buffer, type: MediaType): Promise<void> {
+export async function saveVideo(path: string, { bytes, type }: Media): Promise<void> {
   await guarded("blob", () =>
     put(path, bytes, {
       access: "private",
@@ -26,11 +26,11 @@ export async function saveVideo(path: string, bytes: Buffer, type: MediaType): P
   );
 }
 
-export async function loadVideo(path: string): Promise<{ bytes: Buffer; type: string }> {
+export async function loadVideo(path: string): Promise<Media> {
   return guarded("blob", async () => {
-    const found = await get(path, { access: "private", useCache: false, abortSignal: AbortSignal.timeout(60_000) });
+    const found = await get(path, { access: "private", useCache: false, abortSignal: AbortSignal.timeout(30_000) });
     if (!found || found.statusCode !== 200) throw new Failure("blob_missing", "again");
-    return { bytes: await readCapped(found.stream, MAX_VIDEO_BYTES), type: found.blob.contentType };
+    return { bytes: await readCapped(found.stream, MAX_VIDEO_BYTES), type: found.blob.contentType as MediaType };
   });
 }
 

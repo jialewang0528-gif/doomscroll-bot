@@ -2,12 +2,14 @@ import { Failure, guarded, httpFailure } from "./failure.ts";
 
 const EXACT_HOSTS = ["lookaside.fbsbx.com"];
 const HOST_SUFFIXES = [".cdninstagram.com", ".fbcdn.net"];
+/** No empty label, so "a..fbcdn.net" and ".fbcdn.net" are not names under Meta's domain. */
+const HOST_LABELS = /^[a-z\d-]+(\.[a-z\d-]+)+$/;
 const PAGE_HOSTS = ["instagram.com", "instagr.am"];
 const MAX_REDIRECTS = 3;
 export const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
 
 export type MediaType = "video/mp4" | "video/mov" | "image/jpeg" | "image/png" | "image/webp" | "image/heic";
-export type FetchedMedia = { kind: "media"; bytes: Buffer; type: MediaType } | { kind: "page" };
+export type Media = { bytes: Buffer; type: MediaType };
 type Options = { fetchFn?: typeof fetch; maxBytes?: number; timeoutMs?: number };
 
 /** "page" means Instagram's website, which we never request. */
@@ -17,7 +19,7 @@ export function classifyUrl(raw: string): "media" | "page" | "blocked" {
   const host = url.hostname;
   if (PAGE_HOSTS.some((page) => host === page || host.endsWith(`.${page}`))) return "page";
   if (url.protocol !== "https:" || url.port !== "" || url.username !== "" || url.password !== "") return "blocked";
-  const allowed = EXACT_HOSTS.includes(host) || HOST_SUFFIXES.some((suffix) => host.endsWith(suffix) && host.length > suffix.length);
+  const allowed = EXACT_HOSTS.includes(host) || (HOST_LABELS.test(host) && HOST_SUFFIXES.some((suffix) => host.endsWith(suffix)));
   return allowed ? "media" : "blocked";
 }
 
@@ -60,28 +62,28 @@ export async function readCapped(body: ReadableStream<Uint8Array>, maxBytes: num
   }
 }
 
-async function readResponse(response: Response, maxBytes: number): Promise<FetchedMedia> {
+async function readResponse(response: Response, maxBytes: number): Promise<Media | null> {
   const header = (response.headers.get("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
   if (header === "text/html" || header === "application/xhtml+xml") {
     await response.body?.cancel();
-    return { kind: "page" };
+    return null;
   }
   if (!response.body) throw new Failure("media_empty", "again");
   const bytes = await readCapped(response.body, maxBytes);
   const type = mediaType(header, bytes);
   if (!type) throw new Failure("media_not_recognized", "never");
-  return { kind: "media", bytes, type };
+  return { bytes, type };
 }
 
-/** Downloads from an untrusted URL. Every hop is checked before it is requested. */
-export async function fetchMedia(sourceUrl: string, options: Options = {}): Promise<FetchedMedia> {
-  const { fetchFn = fetch, maxBytes = MAX_VIDEO_BYTES, timeoutMs = 120_000 } = options;
+/** Downloads from an untrusted URL. Every hop is checked before it is requested. Null means it is only a web page. */
+export async function fetchMedia(sourceUrl: string, options: Options = {}): Promise<Media | null> {
+  const { fetchFn = fetch, maxBytes = MAX_VIDEO_BYTES, timeoutMs = 60_000 } = options;
   return guarded("media", async () => {
     const signal = AbortSignal.timeout(timeoutMs);
     let url = sourceUrl;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const verdict = classifyUrl(url);
-      if (verdict === "page") return { kind: "page" };
+      if (verdict === "page") return null;
       if (verdict === "blocked") throw new Failure("media_blocked_url", "never");
       const response = await fetchFn(url, { redirect: "manual", signal });
       if (response.status >= 300 && response.status < 400) {

@@ -11,18 +11,17 @@ const SYSTEM = [
   "If several products share the name, say so. If you find nothing, say that. Do not write any URLs.",
 ].join(" ");
 
-const LINK = /(?:https?:\/\/|www\.)[^\s)\]>"']+/gi;
+const LINK = /(?:[a-z][a-z\d+.-]*:\/\/|www\.)[^\s<>"'`)\]]+|(?<![\p{L}\p{N}/._-])(?:[\p{L}\p{N}-]+\.)+(?:\p{L}{2,}\/[^\s<>"'`)\]]*|(?:com|net|org|io|dev|ai|app|co|me|xyz|info|site|top|link|click|gg|ly)(?![\p{L}\p{N}]))/giu;
 
 /** Removes links the model wrote itself, except the ones we know come from a real source. */
 export function keepKnownLinks(text: string, known: string[]): string {
-  return text.replace(LINK, (link) => {
-    const bare = link.replace(/[.,;:!?*_`]+$/, "");
-    return known.includes(bare) ? link : "[link removed]";
-  });
+  return text.replace(LINK, (link) => (known.includes(link.replace(/[.,;:!?*_]+$/, "")) ? link : "[link removed]"));
 }
 
 function httpsOnly(urls: string[]): string[] {
-  return [...new Set(urls)].filter((url) => url.length <= 1000 && URL.canParse(url) && new URL(url).protocol === "https:").slice(0, 10);
+  // href also encodes characters that Postgres cannot store.
+  const links = urls.filter((url) => URL.canParse(url)).map((url) => new URL(url).href);
+  return [...new Set(links)].filter((url) => url.startsWith("https://") && url.length <= 1000).slice(0, 10);
 }
 
 /** Without a source from Google Search the answer is only the model's memory, so it is not kept. */
@@ -35,5 +34,8 @@ export async function lookUpOnWeb(name: string, options: { fetchFn?: typeof fetc
   });
   const sources = httpsOnly(answer.sources);
   if (sources.length === 0) return { mention: name, match: "not_found", repos: [], webSummary: null, sources: [] };
-  return { mention: name, match: "likely", repos: [], webSummary: storable(keepKnownLinks(answer.text, sources), 1500), sources };
+  // Another product may share the name, so this is never "confirmed", and a name no source carries is only a guess.
+  const plain = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  const match = plain(name) && sources.some((url) => plain(url).includes(plain(name))) ? "likely" : "uncertain";
+  return { mention: name, match, repos: [], webSummary: storable(keepKnownLinks(answer.text, sources), 1500), sources };
 }

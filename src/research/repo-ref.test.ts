@@ -12,7 +12,7 @@ test.each([
   null, "", "next.js", "github.com/vercel", "https://github.com/", "https://evil.com/vercel/next.js", "https://github.com.evil.com/a/b",
   "https://evilgithub.com/a/b", "https://gist.github.com/a/b", "https://user@github.com/a/b", "https://github.com:8443/a/b", "javascript://github.com/a/b",
   "github.com/../users", "github.com/a/..", "a/b c", "github.com/-a/b", "github.com/a--b/c", `github.com/${"a".repeat(40)}/b`, `github.com/a/${"b".repeat(101)}`,
-  "github.com/v\u0435rcel/next.js", "github.com/vercel/n\u0435xt.js", "github.com/a%2f..%2fb/c", "github.com/a/b%00",
+  "github.com/v\u0435rcel/next.js", "github.com/vercel/n\u0435xt.js", "github.com/a%2f..%2fb/c", "github.com/a/b%00", "github.com/a/b...", "github.com/a/b\u2026",
 ])("%j is not a repo", (text) => expect(parseRepo(text)).toBeNull());
 
 test("finds written URLs, and not lookalike hosts or letters", () => {
@@ -22,14 +22,21 @@ test("finds written URLs, and not lookalike hosts or letters", () => {
 
 test.each([
   ["git clone https://github.com/vercel/next.js.git", true],
-  ["try vercel/next.js.", true],
-  ["VERCEL/NEXT.JS", true],
-  ["vercel/next.js-fake", false],
-  ["evil-vercel/next.js", false],
-  ["vercel/next.js.evil", false],
-  ["vercel/next-js", false],
-  ["x/vercel/next.js", false],
-  ["v\u0435rcel/next.js", false],
+  ["GitHub: try vercel/next.js.", true],
+  ["VERCEL/NEXT.JS on GitHub", true],
+  ["vercel / next.js  Pull requests", true],
+  ["try vercel/next.js.", false],
+  ["GitHub: vercel/next.js...", false],
+  ["GitHub: vercel/next.js\u2026", false],
+  ["https://github.com/vercel/next.js\u2026", false],
+  ["GitHub\ndocker pull vercel/next.js", false],
+  ["GitHub\nhuggingface.co vercel/next.js", false],
+  ["GitHub vercel/next.js-fake", false],
+  ["GitHub evil-vercel/next.js", false],
+  ["GitHub vercel/next.js.evil", false],
+  ["GitHub vercel/next-js", false],
+  ["GitHub x/vercel/next.js", false],
+  ["GitHub v\u0435rcel/next.js", false],
 ])("%j shows vercel/next.js: %s", (text, expected) => expect(isWrittenIn(ref, text)).toBe(expected));
 
 test("lookalike names", () => {

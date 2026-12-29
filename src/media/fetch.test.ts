@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { once } from "node:events";
 import type { AddressInfo } from "node:net";
+import * as fc from "fast-check";
 import { describe, expect, test, vi } from "vitest";
 import { classifyUrl, fetchMedia } from "./fetch.ts";
 
@@ -29,6 +30,7 @@ describe("which URLs may be fetched", () => {
     "https://evilfbcdn.net/x",
     "https://fbcdn.net/x",
     "https://.fbcdn.net/x",
+    "https://evil..fbcdn.net/x",
     "https://fbcdn.net.evil.com/x",
     "https://a.fbcdn.net./x",
     "https://evilcdninstagram.com/x",
@@ -66,7 +68,7 @@ describe("which URLs may be fetched", () => {
     "treats %s as a page and never requests it",
     async (url) => {
       const fetchFn = vi.fn<typeof fetch>();
-      expect(await fetchMedia(url, { fetchFn })).toEqual({ kind: "page" });
+      expect(await fetchMedia(url, { fetchFn })).toBeNull();
       expect(fetchFn).not.toHaveBeenCalled();
     },
   );
@@ -90,13 +92,13 @@ describe("redirects", () => {
     const fetchFn = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(redirect("https://video.xx.fbcdn.net/v.mp4"))
       .mockResolvedValueOnce(reply(MP4, "video/mp4"));
-    expect(await fetchMedia(OK_URL, { fetchFn })).toMatchObject({ kind: "media", type: "video/mp4" });
+    expect(await fetchMedia(OK_URL, { fetchFn })).toMatchObject({ type: "video/mp4" });
     for (const [, init] of fetchFn.mock.calls) expect(init?.redirect).toBe("manual");
   });
 
   test("to instagram.com means page only", async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => redirect("https://www.instagram.com/reel/abc/"));
-    expect(await fetchMedia(OK_URL, { fetchFn })).toEqual({ kind: "page" });
+    expect(await fetchMedia(OK_URL, { fetchFn })).toBeNull();
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
@@ -148,7 +150,7 @@ describe("what the response is", () => {
   test("HTML is a page, and its body is not read", async () => {
     let reads = 0;
     const body = new ReadableStream<Uint8Array>({ pull(c) { reads++; c.enqueue(new Uint8Array(10)); } }, { highWaterMark: 0 });
-    expect(await fetchMedia(OK_URL, { fetchFn: async () => reply(body, "text/html; charset=utf-8") })).toEqual({ kind: "page" });
+    expect(await fetchMedia(OK_URL, { fetchFn: async () => reply(body, "text/html; charset=utf-8") })).toBeNull();
     expect(reads).toBe(0);
   });
 
@@ -179,5 +181,51 @@ describe("what the response is", () => {
     const error = await fetchMedia(OK_URL, { fetchFn }).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ message: "media_unreachable", retry: "wait" });
     expect(String((error as Error).stack)).not.toContain("asset_id");
+  });
+});
+
+describe("fuzzing the allowlist", () => {
+  /** Written differently from the code on purpose: it compares whole labels, read from the right. */
+  function mayBeRequested(raw: string): boolean {
+    const { protocol, username, password, port, hostname } = new URL(raw);
+    const labels = hostname.split(".");
+    const parent = labels.slice(-2).join(".");
+    const allowed = hostname === "lookaside.fbsbx.com" || (["fbcdn.net", "cdninstagram.com"].includes(parent) && labels.length > 2 && !labels.includes(""));
+    return protocol === "https:" && !username && !password && !port && allowed;
+  }
+  const part = fc.constantFrom(
+    "https://", "http://", "HTTPS:", "//", "/", "\\", "@", ":", ":443", ":80", ".", "..", "%2e", "%00", "#", "?", " ", "\t", "\n", "\u3002", "\uff0e", "\u200b", "\u00ad",
+    "lookaside.fbsbx.com", "fbcdn.net", "cdninstagram.com", "video", "evil", "evil.com", "instagram.com", "127.0.0.1", "[::1]", "0x7f.1", "2130706433", "169.254.169.254", "user", "xn--", "\u0430",
+  );
+  const url = fc.oneof(
+    fc.array(fc.oneof(part, fc.string({ maxLength: 3 })), { maxLength: 9 }).map((parts) => parts.join("")),
+    fc.array(part, { maxLength: 6 }).map((parts) => `https://${parts.join("")}`),
+    fc.array(part, { maxLength: 4 }).map((parts) => `https://${parts.join("")}.fbcdn.net/v.mp4`),
+    fc.webUrl(),
+  );
+
+  test("nothing outside the list is ever called media", async () => {
+    let allowed = 0;
+    await fc.assert(fc.property(url, (raw) => {
+      if (classifyUrl(raw) !== "media") return true;
+      allowed++;
+      return mayBeRequested(raw);
+    }), { numRuns: 50_000 });
+    expect(allowed).toBeGreaterThan(100);
+  });
+
+  test("no chain of redirects reaches a host outside the list", async () => {
+    await fc.assert(fc.asyncProperty(url, fc.array(fc.oneof(url, fc.constant(OK_URL)), { maxLength: 6 }), async (first, hops) => {
+      const requested: string[] = [];
+      const rest = [...hops];
+      const fetchFn: typeof fetch = async (input) => {
+        requested.push(String(input));
+        const location = rest.shift();
+        // A header cannot hold every character, and then there is no redirect to follow.
+        try { return location === undefined ? reply(MP4, "video/mp4") : redirect(location); } catch { return reply(MP4, "video/mp4"); }
+      };
+      await fetchMedia(first, { fetchFn }).catch((error: unknown) => expect(error).toMatchObject({ name: "Failure", retry: "never" }));
+      return requested.length <= 4 && requested.every(mayBeRequested);
+    }), { numRuns: 5000 });
   });
 });

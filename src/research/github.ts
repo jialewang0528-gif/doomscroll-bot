@@ -18,16 +18,16 @@ const Repo = z.object({
   description: z.string().nullable(),
   stargazers_count: z.number(),
   forks_count: z.number(),
-  created_at: z.string(),
-  pushed_at: z.string().nullable(),
-  license: z.object({ spdx_id: z.string().nullable() }).nullable(),
+  created_at: z.iso.datetime(),
+  pushed_at: z.iso.datetime().nullable(),
+  license: z.object({ spdx_id: z.string().regex(/^[\w.+-]{1,60}$/).nullable() }).nullable(),
   archived: z.boolean(),
   fork: z.boolean(),
   owner: z.object({ login: z.string().regex(/^[\w-]+$/) }),
 });
 type Repo = z.infer<typeof Repo>;
 const SearchResult = z.object({ items: z.array(Repo) });
-const Owner = z.object({ created_at: z.string() });
+const Owner = z.object({ created_at: z.iso.datetime() });
 
 /** Only ever talks to api.github.com. A missing thing is null. */
 async function github<T>(path: string, schema: z.ZodType<T>, fetchFn: typeof fetch): Promise<T | null> {
@@ -126,6 +126,7 @@ async function finding(mention: string, match: Finding["match"], repos: Repo[], 
 /**
  * Looks up an owner/name. `writtenText` is what was on screen or in the caption.
  * "confirmed" needs the exact owner/name written there: hearing it, or the model saying it, is not enough.
+ * It means "this is the repo the reel shows", not that the repo is good.
  */
 export async function lookUpRepo(ref: RepoRef, writtenText: string, options: Options = {}): Promise<Finding> {
   const full = { fetchFn: options.fetchFn ?? fetch, now: options.now ?? new Date() };
@@ -135,15 +136,17 @@ export async function lookUpRepo(ref: RepoRef, writtenText: string, options: Opt
     const similar = (await searchByName(ref.name, full.fetchFn)).filter((other) => sameName(other.name, ref.name));
     return finding(shown, "uncertain", similar, full, [`${shown} does not exist on GitHub. This one only has the same name`]);
   }
-  if (repo.stargazers_count < 1000) {
-    const rival = (await searchByName(ref.name, full.fetchFn)).find((other) => other.full_name.toLowerCase() !== repo.full_name.toLowerCase());
-    const dwarfs = rival && rival.stargazers_count >= Math.max(100, repo.stargazers_count * 20);
-    if (dwarfs && looksAlike(rival.full_name, repo.full_name)) {
-      return finding(shown, "uncertain", [repo, rival], full, [`Its name is almost the same as ${rival.full_name}, which has far more stars. It may be a copy or a misspelling`]);
-    }
+  const others = repo.stargazers_count < 5000 ? await searchByName(ref.name, full.fetchFn) : [];
+  const rival = others.find((other) => other.full_name !== repo.full_name && other.stargazers_count >= Math.max(100, repo.stargazers_count * 20));
+  if (rival && looksAlike(rival.full_name, repo.full_name)) {
+    return finding(shown, "uncertain", [repo, rival], full, [`Its name is almost the same as ${rival.full_name}, which has far more stars. It may be a copy or a misspelling`]);
   }
   if (refKey(ref) !== repo.full_name.toLowerCase()) return finding(shown, "likely", [repo], full, [`Shown as ${shown}, but GitHub now redirects that name here`]);
-  return finding(shown, isWrittenIn(ref, writtenText) ? "confirmed" : "likely", [repo], full);
+  const warnings = rival && sameName(rival.name, repo.name) ? [`A far more popular repo has the same name: ${rival.full_name}`] : [];
+  // A misread letter usually lands on nothing, or on a repo that almost nobody uses.
+  const fewUsers = repo.stargazers_count < 50;
+  if (fewUsers) warnings.push("Almost nobody has starred it, so check the spelling against the reel");
+  return finding(shown, isWrittenIn(ref, writtenText) && !fewUsers ? "confirmed" : "likely", [repo], full, warnings);
 }
 
 /** Looks up a name with no owner. The best this can be is "likely", because anyone can use the same name. */
