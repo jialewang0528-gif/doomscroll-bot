@@ -1,5 +1,5 @@
-import { config } from "../config.ts";
 import { db } from "../db.ts";
+import { callGraph } from "./graph.ts";
 import { readToken } from "./token.ts";
 
 type Outcome = "sent" | "rejected" | "unknown";
@@ -21,11 +21,9 @@ async function deliver(recipientId: string, text: string): Promise<Outcome> {
   const token = await readToken().catch(() => null);
   if (!token) return "rejected";
   try {
-    const response = await fetch(`https://graph.instagram.com/v27.0/${config().IG_ACCOUNT_ID}/messages`, {
+    const response = await callGraph("/messages", token, {
       method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ recipient: { id: recipientId }, message: { text: trimToBytes(text, 1000) } }),
-      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10_000),
     });
     if (response.ok) return "sent";
     return response.status >= 400 && response.status < 500 ? "rejected" : "unknown";

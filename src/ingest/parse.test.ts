@@ -93,7 +93,7 @@ test("echoes, self tests, reactions, reads, edits and other accounts are dropped
   expect(parse(delivery(
     dm("e", { text: "hi", is_echo: true }), dm("s", { text: "hi", is_self: true }), dm("a", { text: "hi" }, { from: ACCOUNT }),
     { ...base, reaction: { mid: "m", action: "react" } }, { ...base, read: { mid: "m" } }, { ...base, message_edit: { mid: "m", text: "x" } },
-    { ...dm("r", { text: "hi" }), recipient: { id: "1" } },
+    { ...dm("r", { text: "hi" }), recipient: { id: "1" } }, { ...dm("p", { text: "hi" }), is_self: true }, dm("h", { admin_text: "handoff" }),
   ))).toEqual([]);
   expect(parse({ entry: [{ id: "1", messaging: [dm("m", { text: "hi" })] }] })).toEqual([]);
 });
@@ -102,6 +102,10 @@ test("unsupported or disappearing media is reported as a message with no readabl
   for (const message of [{ is_unsupported: true }, { attachments: [{ type: "ephemeral" }] }, { attachments: [{ type: "audio", payload: {} }] }, {}]) {
     expect(parse(delivery(dm("m1", message)))).toEqual([{ type: "items", senderId: OWNER, mid: "m1", items: [], text: null, sentAt: new Date(T0) }]);
   }
+});
+
+test("a real message is kept even when Meta adds its own note to it", () => {
+  expect(parse(delivery(dm("m1", { text: "hi", admin_text: "note" })))).toMatchObject([{ type: "text", text: "hi" }]);
 });
 
 test("an unsend carries no content, whatever else is attached", () => {

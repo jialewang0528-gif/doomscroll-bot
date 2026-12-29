@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import * as fc from "fast-check";
 import { beforeEach, expect, test, vi } from "vitest";
 import { db } from "../db.ts";
@@ -17,11 +18,14 @@ beforeEach(async () => {
 });
 const outcome = async (key: string) => (await db().query("SELECT outcome FROM replies WHERE reply_key = $1", [key])).rows[0]?.outcome;
 
-test("sends to the documented endpoint with the token only in the header", async () => {
+test("sends to the documented endpoint, with the token only in the header and a proof of the app secret", async () => {
   await sendReply("k", "42", "Saved");
-  const [url, init] = network.mock.calls[0]!;
-  expect(url).toBe("https://graph.instagram.com/v27.0/17840000000000001/messages");
+  const [address, init] = network.mock.calls[0]!;
+  const url = new URL(String(address));
+  expect(url.origin + url.pathname).toBe("https://graph.facebook.com/v27.0/17840000000000001/messages");
+  expect([...url.searchParams]).toEqual([["appsecret_proof", createHmac("sha256", "test-meta-app-secret-value").update(TOKEN).digest("hex")]]);
   expect(new Headers(init?.headers).get("authorization")).toBe(`Bearer ${TOKEN}`);
+  expect(init?.method).toBe("POST");
   expect(JSON.parse(String(init?.body))).toEqual({ recipient: { id: "42" }, message: { text: "Saved" } });
   expect(await outcome("k")).toBe("sent");
 });

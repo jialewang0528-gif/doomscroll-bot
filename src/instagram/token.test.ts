@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { db } from "../db.ts";
-import { decrypt, encrypt, readToken, refreshToken, saveToken } from "./token.ts";
+import { checkToken, decrypt, encrypt, readToken, saveToken } from "./token.ts";
 
 const TOKEN = "IGAA-very-secret-token";
 const DAY = 24 * 60 * 60 * 1000;
@@ -14,14 +14,10 @@ beforeEach(async () => {
 });
 afterEach(() => expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toContain(TOKEN));
 
-async function store(daysLeft: number, daysOld: number) {
-  await saveToken(TOKEN, new Date(Date.now() + daysLeft * DAY));
-  await db().query("UPDATE settings SET updated_at = now() - $1 * interval '1 day'", [daysOld]);
-}
 const everything = (error: unknown) => JSON.stringify([String(error), (error as Error).stack, (error as Error).cause ?? null]);
 
 test("a saved token reads back, is encrypted at rest, and never encrypts the same way twice", async () => {
-  await store(60, 0);
+  await saveToken(TOKEN, null);
   const { rows } = await db().query("SELECT value FROM settings");
   expect(rows[0].value).not.toContain(TOKEN);
   expect(Buffer.from(rows[0].value, "base64").toString("latin1")).not.toContain(TOKEN);
@@ -40,53 +36,35 @@ test("a changed value, or one moved to another setting, does not decrypt", () =>
   expect(() => decrypt("", "instagram_token")).toThrow("setting_unreadable");
 });
 
-test("refreshes only under 30 days left and at least a day old", async () => {
-  for (const [left, old] of [[31, 29], [29, 0.9], [59, 0.5]] as const) {
-    await store(left, old);
-    expect(await refreshToken()).toBe("not_due");
+test("a working token passes, with or without an expiry, and never appears in the address", async () => {
+  network.mockImplementation(async () => Response.json({ id: "17840000000000001" }));
+  for (const expiry of [null, new Date(Date.now() + 15 * DAY)]) {
+    await saveToken(TOKEN, expiry);
+    await checkToken();
   }
-  expect(network).not.toHaveBeenCalled();
-
-  await store(29, 1.1);
-  network.mockResolvedValue(Response.json({ access_token: "new-token", token_type: "bearer", expires_in: 5_184_000 }));
-  expect(await refreshToken()).toBe("refreshed");
-  const url = new URL(String(network.mock.calls[0]![0]));
-  expect(url.origin + url.pathname).toBe("https://graph.instagram.com/refresh_access_token");
-  expect(url.searchParams.get("grant_type")).toBe("ig_refresh_token");
-  expect(await readToken()).toBe("new-token");
-  expect(await refreshToken()).toBe("not_due");
+  expect(network).toHaveBeenCalledTimes(2);
+  expect(String(network.mock.calls[0]![0])).toMatch(/^https:\/\/graph\.facebook\.com\/v27\.0\/17840000000000001\?appsecret_proof=[0-9a-f]{64}$/);
 });
 
-test("no failure can carry the token, and the old token survives it", async () => {
-  await store(10, 5);
-  const failures: (() => Promise<Response>)[] = [
-    () => Promise.reject(new TypeError(`fetch failed: https://graph.instagram.com/?access_token=${TOKEN}`)),
-    async () => new Response(`bad token ${TOKEN}`, { status: 400 }),
-    async () => new Response(`<html>${TOKEN}`),
-    async () => Response.json({ access_token: TOKEN, expires_in: "soon" }),
+test("a token close to its end is reported while it still works", async () => {
+  network.mockImplementation(async () => Response.json({}));
+  await saveToken(TOKEN, new Date(Date.now() + 13 * DAY));
+  await expect(checkToken()).rejects.toThrow("instagram_token_expires_soon");
+});
+
+test("each failure has its own name, carries no token, and leaves the stored token alone", async () => {
+  await expect(checkToken()).rejects.toThrow("instagram_token_missing");
+  await saveToken(TOKEN, null);
+  const failures: [string, () => Promise<Response>][] = [
+    ["instagram_token_rejected", async () => new Response(`bad token ${TOKEN}`, { status: 400 })],
+    ["instagram_token_check_failed", async () => new Response(TOKEN, { status: 503 })],
+    ["instagram_token_check_failed", () => Promise.reject(new TypeError(`fetch failed with ${TOKEN}`))],
   ];
-  for (const failure of failures) {
+  for (const [name, failure] of failures) {
     network.mockImplementationOnce(failure);
-    const error = await refreshToken().catch((caught: unknown) => caught);
-    expect(String(error)).toBe("Error: instagram_token_refresh_failed");
+    const error = await checkToken().catch((caught: unknown) => caught);
+    expect(String(error)).toBe(`Error: ${name}`);
     expect(everything(error)).not.toContain(TOKEN);
-    expect(await readToken()).toBe(TOKEN);
   }
-});
-
-test("a missing or dead token is named clearly and Meta is not called", async () => {
-  await expect(refreshToken()).rejects.toThrow("instagram_token_missing");
-  await store(-1, 61);
-  await expect(refreshToken()).rejects.toThrow("instagram_token_expired");
-  expect(network).not.toHaveBeenCalled();
-});
-
-test("a token saved by hand during a refresh is kept", async () => {
-  await store(10, 5);
-  network.mockImplementation(async () => {
-    await saveToken("by-hand", new Date(Date.now() + 60 * DAY));
-    return Response.json({ access_token: "from-refresh", expires_in: 5_184_000 });
-  });
-  await refreshToken();
-  expect(await readToken()).toBe("by-hand");
+  expect(await readToken()).toBe(TOKEN);
 });

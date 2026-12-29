@@ -43,7 +43,7 @@ function readMessaging(messaging: Fields, accountId: string): IncomingEvent | nu
   if (!senderId || senderId === accountId || recipientId !== accountId) return null;
   // Postgres cannot index a very long key, and a permanent error would make Meta retry it forever.
   if (!mid || mid.length > 1000) return null;
-  if (message.is_echo || message.is_self || message.admin_text) return null;
+  if (message.is_echo || message.is_self || messaging.is_self) return null;
   if (message.is_deleted) return { type: "deleted", senderId, mid };
 
   const sentAt = asDate(messaging.timestamp);
@@ -53,6 +53,8 @@ function readMessaging(messaging: Fields, accountId: string): IncomingEvent | nu
     ...attachments.map((raw, index) => readAttachment(asFields(raw), index, { mid, sentAt })).filter((item) => item !== null),
     ...readLinks(text ?? "", attachments.length, { mid, sentAt }),
   ]);
+  // Meta's own note to the business about the chat. The person sent nothing.
+  if (message.admin_text && !text && attachments.length === 0) return null;
   const unreadable = message.is_unsupported || attachments.length > 0 || !text;
   if (items.length > 0 || unreadable) return { type: "items", senderId, items, text, mid, sentAt };
   return { type: "text", senderId, mid, text, sentAt };
