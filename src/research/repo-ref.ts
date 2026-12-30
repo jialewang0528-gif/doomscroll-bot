@@ -38,7 +38,8 @@ const OTHER_REGISTRY = /docker|podman|hugging ?face|\bhf\b|ollama|\bnpm\b|\bnpx\
 export function isWrittenIn(ref: RepoRef, text: string): boolean {
   if (repoUrlsIn(text).some((found) => refKey(found) === refKey(ref))) return true;
   if (!GITHUB_ON_SCREEN.test(text)) return false;
-  const [owner, name] = [ref.owner, ref.name].map((part) => part.replace(/[.-]/g, "\\$&"));
+  // A dot is the only character in such a name with a meaning of its own. An escaped hyphen is an error here.
+  const [owner, name] = [ref.owner, ref.name].map((part) => part.replaceAll(".", "\\."));
   const bare = new RegExp(`(?<![\\p{L}\\p{N}\\p{M}@./_-])${owner} ?/ ?${name}(?:\\.git)?(?![\\p{L}\\p{N}\\p{M}/_\\u2026-]|\\.[\\p{L}\\p{N}.])`, "iu");
   return text.split("\n").some((line) => bare.test(line) && !OTHER_REGISTRY.test(line));
 }
