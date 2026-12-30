@@ -16,6 +16,25 @@ export const REPO = {
   pushed_at: "2026-12-01T00:00:00Z", license: { spdx_id: "MIT" }, archived: false, fork: false,
 };
 
+export const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+
+type Node = { is_video: boolean; display_url: string; video_url?: string };
+const picture = (name: string): Node => ({ is_video: false, display_url: `https://scontent.cdninstagram.com/${name}.jpg` });
+const clip = (name: string): Node => ({ is_video: true, display_url: `https://scontent.cdninstagram.com/${name}.jpg`, video_url: `https://scontent.cdninstagram.com/${name}.mp4` });
+/** What Instagram's public pages show, by the code in the link. */
+export const POSTS: Record<string, { node: Node; children?: Node[]; caption?: string } | undefined> = {
+  REEL001: { node: clip("reel"), caption: "Its own caption" },
+  MUSIC01: { node: { ...clip("music"), video_url: undefined } as unknown as Node, caption: "With music" },
+  SLIDES1: { node: picture("one"), children: [picture("one"), clip("two"), picture("three")], caption: "Three good tools for your next project" },
+};
+export function embedPage(post: (typeof POSTS)[string], code = Object.keys(POSTS).find((key) => POSTS[key] === post)): Response {
+  if (!post) return new Response("<html>gone</html>", { headers: { "content-type": "text/html" } });
+  const data = { context: {}, gql_data: { shortcode_media: { shortcode: code, ...post.node,
+    edge_media_to_caption: { edges: post.caption ? [{ node: { text: post.caption } }] : [] },
+    ...(post.children && { edge_sidecar_to_children: { edges: post.children.map((node) => ({ node })) } }) } } };
+  return new Response(`<html><script>x({"contextJSON":${JSON.stringify(JSON.stringify(data))},"other":1})</script></html>`, { headers: { "content-type": "text/html" } });
+}
+
 type Handler = (url: URL, body: string) => Response | null;
 export type World = ReturnType<typeof createWorld>;
 
@@ -55,6 +74,11 @@ export function createWorld() {
     if (url.hostname === "generativelanguage.googleapis.com") {
       if (body.includes("google_search")) return geminiAnswer("Cursor is an editor.", ["https://cursor.com/"]);
       return geminiAnswer(body.includes('"howToUse"') ? { howToUse: "Follow its README." } : READING);
+    }
+    if (url.hostname === "www.instagram.com") return embedPage(POSTS[url.pathname.split("/")[2]!]);
+    if (url.hostname === "scontent.cdninstagram.com") {
+      const video = url.pathname.endsWith(".mp4");
+      return new Response(new Uint8Array(video ? MP4 : JPEG), { headers: { "content-type": video ? "video/mp4" : "image/jpeg" } });
     }
     if (url.hostname === "api.github.com") {
       if (url.pathname === "/repos/acme/tool") return Response.json(REPO);

@@ -489,6 +489,13 @@ describe("when only part of it can be read", () => {
     expect(await readItem(id)).toMatchObject({ status: "ready", partial: true });
   });
 
+  test("unless the owner switched it on, Instagram's website is never asked", async () => {
+    const id = await addItem({ sourceUrl: "https://www.instagram.com/reel/REEL001/" });
+    await run(id);
+    expect(world.requests.filter((url) => url.hostname.endsWith("instagram.com"))).toEqual([]);
+    expect(await readItem(id)).toMatchObject({ status: "ready", partial: true, error_code: "page" });
+  });
+
   test("the caption is kept even when the reader does not work at all", async () => {
     world.override = (url) => (isGemini(url) ? new Response("", { status: 401 }) : null);
     const id = await addItem({ caption: "First line github.com/acme/tool\nmore" });

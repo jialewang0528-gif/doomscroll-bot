@@ -36,10 +36,15 @@ If any step needs a copied link, another app, or a computer of theirs to be awak
 The first real `ig_reel` (2026-12-29) held the full caption as `title` and an instagram.com page as `url`. There was no video.
 Other developers report an mp4 on Meta's CDN for some reels, so both are handled.
 - Branch on the host and the response's content type, never on an assumption.
-- If it is only a page link: do NOT scrape. Save the caption, research from it, and mark the item partial.
+- If it is only a page link, the caption is saved and researched, and the item is partial. That is all, unless the owner set `READ_PUBLIC_PAGES`.
+- With it on, the post's public embed page is opened: one request per try, no login, no cookies, our own name, no other way in after a
+  refusal. The code in the link comes from Meta's signed message or from the owner's own words, and must match the page. Addresses in the
+  page pass the same host list as all media (I5). Off is the default, because Instagram's terms do not allow automated access.
 - Other official routes were tried for that reel and gave no video: the message by its id, the conversation list, oEmbed (needs
   Meta's review) and business discovery (needs another permission, and the creator's name).
-- Such a reel is answered as soon as it is saved, because nothing more than its caption will come. The caption is read after that.
+- With it off, such a reel is answered as soon as it is saved, because nothing more than its caption will come. The caption is read after that.
+- A shared post with several pictures comes as `ig_post`: the first picture, the caption and an id, but no link and no name. Nothing official
+  leads from there to the other slides, so the owner is asked to paste the link. The whole post then replaces the single picture.
 - `post_without_media` in the log lists the names of the fields that came with such a post, so a change would show.
 
 ## When Google is overloaded

@@ -222,6 +222,19 @@ Migrate before you deploy, because new code expects the new tables. `Nothing to 
 | Claude's key | Delete the `MCP_KEY_SHA256` line from `.env.local` and the file `.env.mcp-key.local`. Run `scripts/new-secrets.ts`, update `MCP_KEY_SHA256` in Vercel, deploy, then remove the connector in Claude and add it again. |
 | `TOKEN_ENCRYPTION_KEY` | Change it in both places and deploy, then run `scripts/save-token.ts` again. |
 
+## Public pages
+
+Meta's API passes on a shared reel as a caption and a link, without the video. If you set `READ_PUBLIC_PAGES` to `on`, the bot opens
+the post's public embed page, the one Instagram offers for showing a post on other websites, and takes the video or the slides from it.
+
+**Know this first.** Instagram's terms forbid collecting data by automated means without its written permission, and this is
+automated. Instagram could block it, or act against your Meta app or accounts. It is off unless you decide otherwise.
+
+To keep it small, the bot asks for one page per post that you send it yourself. It uses no login and no cookies, says its own name, never
+tries another way when it is refused, and leaves alone any video that Instagram keeps to its app. The video is deleted once it was read.
+
+To turn it on, add `READ_PUBLIC_PAGES` with the value `on` in Vercel, for **Production**, and deploy. To turn it off, remove it and deploy.
+
 ## If a wrong address was ever registered
 
 If Meta ever had a wrong callback URL, whoever owns that address may have seen `META_VERIFY_TOKEN`, your `PAIRING_CODE` and your messages. Correct the address in **Configure webhooks** and in `APP_URL` first. Then replace all three secrets, including Claude's key:

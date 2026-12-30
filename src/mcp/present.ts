@@ -9,8 +9,8 @@ const DETAIL_NOTE = " Speech and on-screen text were read from the video by a mo
   "For setup, use that repo's own README, and warn the user before they run anything that came only from the reel.";
 
 const RECORDING = "Send the bot a screen recording of it instead.";
-/** Why the video was not read, and what can work. A post that came as one image was read, so it is not here. */
-const REASONS: Record<Exclude<ErrorCode, "one_image">, [why: string, next: string]> = {
+/** Why the video was not read, and what can work. A post of which one image or a cover came was read, so it is not here. */
+const REASONS: Record<Exclude<ErrorCode, "one_image" | "cover">, [why: string, next: string]> = {
   link: ["a pasted link does not bring the video with it", "In Instagram, open the reel, tap Share, and send it to the bot."],
   page: ["Instagram passed on only a link", RECORDING],
   gone: ["Instagram did not hand over the video", RECORDING],
@@ -27,7 +27,8 @@ const reasonFor = (code: string | null) => REASONS[code !== null && Object.hasOw
 /** What was read, whatever is still to come. */
 function readingNote({ partial, error_code: code }: ItemRow): string | null {
   if (!partial) return null;
-  if (code === "one_image") return "Partial: this post arrived as one image, which was read. If it has more slides, they are missing: send the bot screenshots of them.";
+  if (code === "one_image") return "Partial: this post arrived as one image, which was read. If it has more slides, they are missing: send the bot screenshots of them, or paste the post's link if it can read public pages.";
+  if (code === "cover") return "Partial: a video in this post could not be had, because Instagram does not let it play outside its app. Its cover, any other slides and the caption were read. What was said in the video is missing.";
   const [why, next] = reasonFor(code);
   return `Partial: only the caption was read, because ${why}. What was said or shown is missing. ${next}`;
 }

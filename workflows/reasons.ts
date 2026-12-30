@@ -1,10 +1,12 @@
 import { replyTitle } from "../src/analyze/text.ts";
+import { readsPages } from "../src/config.ts";
 import type { ErrorCode } from "../src/types.ts";
 
 export function reasonFor(code: string): ErrorCode {
   if (code === "video_too_large") return "too_large";
   if (code === "gemini_quota") return "quota";
   if (code.startsWith("media_")) return "gone";
+  if (code.startsWith("page_")) return "page";
   return code.startsWith("gemini_") ? "unreadable" : "internal";
 }
 
@@ -15,6 +17,7 @@ export const FAILED: Record<ErrorCode, string> = {
   gone: "Instagram wouldn't give me that one, and it had no caption. Send me a screen recording of it.",
   too_large: "That video is over 100 MB, too big for me. Send me a screen recording of the part you want.",
   one_image: "I got only one image of that post and couldn't read it. Send me screenshots of the slides instead.",
+  cover: "I couldn't get that video or read its cover. Send me the video itself.",
   quota: "I've used up today's reading limit. Send it again tomorrow.",
   unreadable: "I couldn't read that one. Send it again to retry, or send a screen recording.",
   internal: "Something broke on my side. Send it again to retry.",
@@ -27,14 +30,19 @@ export const PARTIAL: Record<ErrorCode, string> = {
   gone: "Instagram wouldn't give me the video. Send a screen recording for the rest.",
   too_large: "The video is over 100 MB. Send a screen recording of the part you want.",
   one_image: "If the post has more slides, send me screenshots of them.",
+  cover: "Instagram doesn't let that video play outside its app, so I read its cover and caption.",
   quota: "Today's reading limit is used up. Send it again tomorrow for the rest.",
   unreadable: "I couldn't read the video. Send it again, or send a screen recording.",
   internal: "Something broke on my side. Send it again for the rest.",
 };
 
+const SAVED: Partial<Record<ErrorCode, string>> = { one_image: "Saved one image", cover: "Saved, but without the video" };
+const PASTE_LINK = "Instagram gave me just one picture. If there are more, tap Share, then Copy link, and paste it here. I'll read every slide.";
+
 export type Ending = { failed: boolean; title: string; why: ErrorCode | null };
 export function replyText({ failed, title, why }: Ending): string {
   if (failed) return FAILED[why ?? "internal"];
   if (!why) return `Saved: ${replyTitle(title)}`;
-  return `${why === "one_image" ? "Saved one image" : "Saved, but only from its caption"}: ${replyTitle(title)}\n${PARTIAL[why]}`;
+  const line = why === "one_image" && readsPages() ? PASTE_LINK : PARTIAL[why];
+  return `${SAVED[why] ?? "Saved, but only from its caption"}: ${replyTitle(title)}\n${line}`;
 }

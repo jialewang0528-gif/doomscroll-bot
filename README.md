@@ -7,7 +7,7 @@ send it to a friend. Later you ask Claude about it, on any device:
 
 Claude knows what was said, what was on screen, what the caption said, which repo or tool it was, and any note you typed with it.
 
-**Status:** running, with one real reel so far. Instagram sent only that reel's caption and a link, not its video. See [Limits](#limits).
+**Status:** running, and used with real reels. See [Limits](#limits) for what Instagram does and does not hand over.
 
 ## How it works
 
@@ -17,7 +17,10 @@ You share a reel  ->  Instagram tells your server  ->  Gemini watches it  ->  yo
                          Claude  <-  read-only connector  <-  saved, with the repos it named looked up
 ```
 
-It uses only Meta's official API. It never asks for an Instagram password and never scrapes.
+Messages come and go through Meta's official API. It never asks for an Instagram password.
+
+For a shared reel, that API passes on the caption and a link, but no video. So there is an optional setting, off by default, that
+lets the bot open the post's public page. [Read what that means](SETUP.md#public-pages) before you turn it on.
 
 ## Run your own
 
@@ -38,9 +41,11 @@ The rules every change must keep, and how each is tested, are in [SPEC.md](SPEC.
 
 ## Limits
 
-- Instagram may send only a link instead of the video for a reel. Then only the caption can be read, and the bot says so.
-  To have all of it read, send the bot a screen recording or the saved video as a message.
-- Pasted links, disappearing media and group chats do not work. Share the reel itself.
+- Instagram sends only a link and the caption of a shared reel. With `READ_PUBLIC_PAGES` off, that is all the bot can read.
+- With it on, the bot gets the video and every slide of public posts. Not of private accounts, and not of videos that
+  Instagram keeps to its app, often because of their music. Of those it reads the cover.
+- Of a shared post with several pictures, Instagram sends only the first, without a link. Paste the post's link to have all of them read.
+- Disappearing media and group chats do not work. Pasted links work only with `READ_PUBLIC_PAGES` on.
 - Google's models are sometimes overloaded, so three free ones stand in for each other. The backups can be less exact.
 - The video reader makes mistakes. Treat what it writes as a draft.
 

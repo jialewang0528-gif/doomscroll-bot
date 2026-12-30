@@ -287,22 +287,32 @@ async function deleteUpload(file: UploadedFile, fetchFn: typeof fetch): Promise<
 type ReadOptions = { signal?: AbortSignal; fetchFn?: typeof fetch; pollMs?: number };
 
 /** High resolution costs four times the tokens, and is what makes small on-screen text readable. */
-export async function readMedia({ bytes, type }: Media, caption: string | null, options: ReadOptions = {}): Promise<Analysis> {
+const partFor = ({ type }: Media, source: object): Content => (type.startsWith("image/")
+  ? { type: "image", mime_type: type, resolution: "high", ...source }
+  : { type: "video", mime_type: type, resolution: "high", processing: "static", ...source });
+
+export async function readMedia(media: Media, caption: string | null, options: ReadOptions = {}): Promise<Analysis> {
   const { signal = AbortSignal.timeout(180_000), fetchFn = fetch, pollMs = 1000 } = options;
-  const part = (source: object): Content => type.startsWith("image/")
-    ? { type: "image", mime_type: type, resolution: "high", ...source }
-    : { type: "video", mime_type: type, resolution: "high", processing: "static", ...source };
-  if (bytes.length <= INLINE_MAX_BYTES) return analyze([part({ data: bytes.toString("base64") })], caption, signal, fetchFn);
+  const { bytes, type } = media;
+  if (bytes.length <= INLINE_MAX_BYTES) return analyze([partFor(media, { data: bytes.toString("base64") })], caption, signal, fetchFn);
 
   return guarded("gemini", async () => {
     const file = await upload(bytes, type, signal, fetchFn);
     try {
       await waitUntilActive(file, signal, fetchFn, pollMs);
-      return await analyze([part({ uri: file.uri })], caption, signal, fetchFn);
+      return await analyze([partFor(media, { uri: file.uri })], caption, signal, fetchFn);
     } finally {
       await deleteUpload(file, fetchFn);
     }
   }, "again");
+}
+
+/** Reads all slides of a post together, in order. The caller keeps them small enough for one question. */
+export async function readSlides(slides: Media[], caption: string | null, options: ReadOptions = {}): Promise<Analysis> {
+  if (slides.length === 1) return readMedia(slides[0]!, caption, options);
+  const { signal = AbortSignal.timeout(180_000), fetchFn = fetch } = options;
+  const parts = slides.flatMap((slide, i): Content[] => [{ type: "text", text: `Slide ${i + 1} of ${slides.length}:` }, partFor(slide, { data: slide.bytes.toString("base64") })]);
+  return analyze(parts, caption, signal, fetchFn);
 }
 
 /** Used when even the caption cannot be read by the model, so the caption itself is not lost. */

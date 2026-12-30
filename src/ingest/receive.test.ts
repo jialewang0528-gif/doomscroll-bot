@@ -440,6 +440,25 @@ describe("answers to typed messages", () => {
     expect(answer).toEqual([{ key: `item:${saved[0]!.id}:1`, to: OWNER, text: "I can't read pasted links. Share the reel to me from inside Instagram instead." }]);
   });
 
+  test("with public pages on, a page is not answered before it was read, and one that was half read is read again", async () => {
+    config().READ_PUBLIC_PAGES = "on";
+    try {
+      const page = { type: "ig_reel", payload: { url: "https://www.instagram.com/reel/AAA111/", title: "A caption" } };
+      const { start, runs } = fakeRunner();
+      expect(await deliver(start, dm("a", { attachments: [page] }))).toEqual([]);
+      const half = (code: string) => db().query("UPDATE items SET status = 'ready', partial = true, error_code = $1, analysis = '{\"title\":\"T\"}'", [code]);
+      await half("page");
+      expect(await deliver(start, dm("b", { attachments: [page] }, { at: T0 + 1 }))).toEqual([]);
+      expect(runs).toHaveLength(2);
+      // Its video will not be there next time either.
+      await half("cover");
+      expect((await deliver(start, dm("c", { attachments: [page] }, { at: T0 + 2 })))[0]!.text).toMatch(/^Already saved: T/);
+      expect(runs).toHaveLength(2);
+    } finally {
+      config().READ_PUBLIC_PAGES = "off";
+    }
+  });
+
   test("a page is answered from its caption, once per round, and never when the day is full", async () => {
     const page = (code: string, title?: string) => ({ type: "ig_reel", payload: { url: `https://www.instagram.com/reel/${code}/`, ...(title && { title }) } });
     const { start } = fakeRunner();

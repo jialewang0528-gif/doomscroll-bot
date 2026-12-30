@@ -1,6 +1,7 @@
 import type pg from "pg";
 import { captionAsAnalysis } from "../analyze/gemini.ts";
 import { replyTitle } from "../analyze/text.ts";
+import { readsPages } from "../config.ts";
 import type { IncomingItem, ItemStatus } from "../types.ts";
 import { admitRuns, type Run } from "./cap.ts";
 import { limitReply } from "./chat.ts";
@@ -49,7 +50,8 @@ export async function saveItems(client: pg.PoolClient, items: IncomingItem[]): P
     const now = new Date();
     replies.push({ key: `limit:${now.toISOString().slice(0, 10)}`, text: limitReply(now) });
   }
-  const pages = runs.map(({ itemId }) => itemId).filter((id) => waiting.get(id)!.content_key.startsWith(PAGE_ONLY));
+  // With its public page there is more to come, so he hears about it after the reading.
+  const pages = readsPages() ? [] : runs.map(({ itemId }) => itemId).filter((id) => waiting.get(id)!.content_key.startsWith(PAGE_ONLY));
   if (pages.length > 0) replies.push(...(await answerPages(client, pages)));
   return { runs, replies };
 }
@@ -143,15 +145,15 @@ async function followNewestCopy(client: pg.PoolClient, ids: string[]): Promise<v
      WHERE items.id = newest.item_id AND items.mid <> newest.mid`, [ids]);
 }
 
-/** Read, but not all of it. A post that arrives as one image will arrive that way again, so nothing more can be had. */
+/** Read, but not all of it. A post that arrives as one image or without its video will arrive that way again. */
 function missesMore(stored: StoredItem): boolean {
-  return stored.partial && stored.error_code !== "one_image";
+  return stored.partial && stored.error_code !== "one_image" && stored.error_code !== "cover";
 }
 
-/** Such a key means all we got is a page on instagram.com, which is never fetched, so trying again cannot help. */
+/** Such a key means all we got is a page on instagram.com. If that may not be opened, trying again cannot help. */
 const PAGE_ONLY = "ig:";
 function hasMedia(item: IncomingItem): boolean {
-  return item.sourceUrl !== null && !item.contentKey.startsWith(PAGE_ONLY);
+  return item.sourceUrl !== null && (readsPages() || !item.contentKey.startsWith(PAGE_ONLY));
 }
 
 function alreadySaved(stored: StoredItem): string {

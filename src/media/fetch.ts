@@ -12,7 +12,7 @@ export type MediaType = "video/mp4" | "video/mov" | "image/jpeg" | "image/png" |
 export type Media = { bytes: Buffer; type: MediaType };
 type Options = { fetchFn?: typeof fetch; maxBytes?: number; timeoutMs?: number };
 
-/** "page" means Instagram's website, which we never request. */
+/** "page" means Instagram's website, which is never requested as media. See page.ts. */
 export function classifyUrl(raw: string): "media" | "page" | "blocked" {
   if (!URL.canParse(raw)) return "blocked";
   const url = new URL(raw);

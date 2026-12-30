@@ -1,10 +1,13 @@
 import * as z from "zod";
-import { captionAsAnalysis, readCaption, readMedia } from "../src/analyze/gemini.ts";
+import { captionAsAnalysis, readCaption, readMedia, readSlides } from "../src/analyze/gemini.ts";
 import { storable } from "../src/analyze/text.ts";
+import { readsPages } from "../src/config.ts";
 import { db, inTransaction } from "../src/db.ts";
+import { changeInbox } from "../src/ingest/inbox.ts";
 import { sendReply } from "../src/instagram/send.ts";
 import { Failure } from "../src/media/failure.ts";
-import { fetchMedia } from "../src/media/fetch.ts";
+import { classifyUrl, fetchMedia } from "../src/media/fetch.ts";
+import { fetchPost, readPage } from "../src/media/page.ts";
 import { deleteVideo, loadVideo, saveVideo, videoPath } from "../src/media/store.ts";
 import { findAll, howToUseGap, notChecked, targetsIn, writeHowToUse, type Finding } from "../src/research/research.ts";
 import { Analysis, Research, type ErrorCode, type IncomingItem, type ItemStatus } from "../src/types.ts";
@@ -86,8 +89,9 @@ export async function readVideo(itemId: string, attempt: number, firstTry: boole
   const item = await begin(itemId, attempt);
   if (!item) return NOT_MINE;
   if (item.analysis) return COMPLETE;
-  const onlyLink: Reading = { saved: false, why: item.kind === "link" ? "link" : "page" };
+  const onlyLink: Reading = { saved: false, why: item.kind === "link" && !readsPages() ? "link" : "page" };
   if (!item.sourceUrl) return onlyLink;
+  if (readsPages() && classifyUrl(item.sourceUrl) === "page") return (await readPost(itemId, attempt, item, item.sourceUrl)) ?? onlyLink;
   const path = videoPath(itemId, attempt);
   const copy = firstTry ? null : await loadVideo(path).catch(() => null);
   const media = copy ?? (await fetchMedia(item.sourceUrl));
@@ -102,6 +106,39 @@ export async function readVideo(itemId: string, attempt: number, firstTry: boole
   } finally {
     await saved;
   }
+}
+
+/** Reads a whole post from its public page. No copy is kept, because the page can be asked again. Null if it shows nothing. */
+async function readPost(itemId: string, attempt: number, item: Work, pageUrl: string): Promise<Reading | null> {
+  const post = await readPage(pageUrl);
+  if (!post) return null;
+  // A pasted link brings no caption, and it must not be lost if the reading fails.
+  const caption = item.caption?.trim() ? item.caption : post.caption && storable(post.caption, 10_000);
+  if (caption !== item.caption) await db().query(`UPDATE items SET caption = $3, updated_at = now() WHERE ${MINE}`, [itemId, attempt, caption]);
+  const { media, coversOnly } = await fetchPost(post);
+  if (media.length === 0) return null;
+  const analysis = await readSlides(media, caption);
+  if (!(await saveReading(itemId, attempt, { ...item, caption }, analysis, coversOnly ? "cover" : null))) return NOT_MINE;
+  await replaceFirstPicture(itemId, caption).catch(() => console.warn("first_picture_kept", { itemId }));
+  return COMPLETE;
+}
+
+/**
+ * He shared a post, only its first picture came, and he pasted its link to have the rest. The picture's item is then
+ * dropped for the whole one. Its message goes along, so the reel stays until he has unsent both. Nothing but the
+ * caption shows that they are the same post, so a short one is not trusted.
+ */
+async function replaceFirstPicture(itemId: string, caption: string | null): Promise<void> {
+  const words = (caption ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  if (words.length < 20) return;
+  await changeInbox(async (client) => {
+    const { rows } = await client.query<{ id: string; caption: string }>(
+      "SELECT id, caption FROM items WHERE kind = 'ig_post' AND status = 'ready' AND error_code = 'one_image' AND id <> $1 AND caption IS NOT NULL", [itemId]);
+    const same = rows.filter((row) => row.caption.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") === words).map((row) => row.id);
+    if (same.length === 0) return;
+    await client.query("UPDATE item_messages SET item_id = $1 WHERE item_id = ANY($2)", [itemId, same]);
+    await client.query("DELETE FROM items WHERE id = ANY($1)", [same]);
+  });
 }
 
 /** Used when there is no video to read, and `why` says why not. Returns whether anything was saved. */
