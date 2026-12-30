@@ -83,7 +83,7 @@ test("no internal column, setting, or environment value ever appears in a respon
   expect(everything).toContain("mcp_read_failed");
   expect(everything).toContain("mcp_route_failed");
   expect(everything.match(/leak-[a-z_-]+/g)).toBeNull();
-  const secrets = [KEY, good, ...Object.values(config()).filter((value) => typeof value === "string"), new URL(address).password + "@"];
+  const secrets = [KEY, good, ...Object.entries(config()).filter(([name]) => name !== "READ_PUBLIC_PAGES").map(([, value]) => value).filter((value) => typeof value === "string"), new URL(address).password + "@"];
   expect(secrets.length).toBeGreaterThan(9);
   for (const secret of secrets) expect(everything).not.toContain(secret);
 }, 60_000);

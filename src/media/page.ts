@@ -1,6 +1,6 @@
 import * as z from "zod";
 import { Failure } from "./failure.ts";
-import { fetchMedia, readCapped, type Media } from "./fetch.ts";
+import { fetchMedia, MAX_VIDEO_BYTES, readCapped, type Media } from "./fetch.ts";
 
 /*
  * For a shared reel Meta passes on only a link. The post's public embed page, which Instagram offers so that other
@@ -11,8 +11,8 @@ const USER_AGENT = "doomscroll-bot (+https://github.com/jialewang0528-gif/doomsc
 const POST = /^https:\/\/www\.instagram\.com\/(reel|p)\/([\w-]{5,64})\/$/;
 const MAX_PAGE_BYTES = 4 * 1024 * 1024;
 const MAX_SLIDES = 20;
-/** All slides go to the reader in one question, which must stay under 14 MB. */
-const MAX_SLIDES_BYTES = 14 * 1024 * 1024;
+/** For all slides together. With the page and the reader it stays under the server's five minutes. */
+const DOWNLOAD_WITHIN_MS = 60_000;
 
 export type Slide = { video: string | null; image: string | null; isVideo: boolean };
 export type Post = { caption: string | null; slides: Slide[] };
@@ -24,7 +24,8 @@ const Page = z.object({
     shortcode_media: Node.extend({
       shortcode: z.string(),
       edge_media_to_caption: z.object({ edges: z.array(z.object({ node: z.object({ text: z.string() }) })) }).nullish(),
-      edge_sidecar_to_children: z.object({ edges: z.array(z.object({ node: Node })) }).nullish(),
+      // Cut before each is looked at, so that an endless list costs nothing.
+      edge_sidecar_to_children: z.object({ edges: z.array(z.unknown()).transform((edges) => edges.slice(0, MAX_SLIDES)).pipe(z.array(z.object({ node: Node }))) }).nullish(),
     }),
   }),
 });
@@ -61,7 +62,7 @@ function postIn(html: string, code: string): Post | null {
   if (!parsed.success || parsed.data.gql_data.shortcode_media.shortcode !== code) return null;
   const media = parsed.data.gql_data.shortcode_media;
   const children = media.edge_sidecar_to_children?.edges.map((edge) => edge.node) ?? [];
-  const slides = (children.length > 0 ? children : [media]).slice(0, MAX_SLIDES).map((node) => (
+  const slides = (children.length > 0 ? children : [media]).map((node) => (
     { video: node.video_url ?? null, image: node.display_url ?? null, isVideo: node.is_video === true }));
   return { caption: media.edge_media_to_caption?.edges[0]?.node.text ?? null, slides };
 }
@@ -81,24 +82,35 @@ function contextIn(html: string): unknown {
   }
 }
 
-/** Downloads every slide in order. `coversOnly` means that at least one video is there only as its cover picture. */
-export async function fetchPost({ slides }: Post, options: Options = {}): Promise<{ media: Media[]; coversOnly: boolean }> {
+/**
+ * Downloads every slide in order, one after the other, so that a large post does not fill the memory. `incomplete` means
+ * that a video is there only as its cover, or that a slide could not be had at all.
+ */
+export async function fetchPost({ slides }: Post, options: Options = {}): Promise<{ media: Media[]; incomplete: boolean }> {
   const { fetchFn = fetch } = options;
-  const [only] = slides;
-  if (slides.length === 1 && only?.video) return { media: present([await fetchMedia(only.video, { fetchFn })]), coversOnly: false };
-
-  const cover = async ({ image }: Slide) => (image ? fetchMedia(image, { fetchFn, maxBytes: MAX_SLIDES_BYTES }) : null);
-  const share = Math.floor(MAX_SLIDES_BYTES / slides.length);
-  let coversOnly = slides.some((slide) => slide.isVideo && !slide.video);
-  const media = await Promise.all(slides.map(async (slide) => {
-    if (!slide.video) return cover(slide);
-    return fetchMedia(slide.video, { fetchFn, maxBytes: share }).catch((error: unknown) => {
-      if (!(error instanceof Failure) || error.retry !== "never") throw error;
-      coversOnly = true;
-      return cover(slide);
-    });
-  }));
-  return { media: present(media), coversOnly };
+  const media: Media[] = [];
+  const deadline = Date.now() + DOWNLOAD_WITHIN_MS;
+  let incomplete = false;
+  let room = MAX_VIDEO_BYTES;
+  for (const { video, image, isVideo } of slides) {
+    const get = (url: string | null) => fetchOrNull(url, { fetchFn, maxBytes: room, timeoutMs: Math.max(1, deadline - Date.now()) }, slides.length > 1);
+    const whole = await get(video);
+    const got = whole ?? (await get(image));
+    if (!got || (isVideo && !whole)) incomplete = true;
+    if (!got) continue;
+    media.push(got);
+    room -= got.bytes.length;
+  }
+  return { media, incomplete };
 }
 
-const present = (media: (Media | null)[]) => media.filter((each) => each !== null);
+/** One slide that is refused or too large does not cost him the others. */
+async function fetchOrNull(url: string | null, limits: Parameters<typeof fetchMedia>[1], hasOthers: boolean): Promise<Media | null> {
+  if (!url) return null;
+  try {
+    return await fetchMedia(url, limits);
+  } catch (error) {
+    if (hasOthers && error instanceof Failure && error.retry === "never") return null;
+    throw error;
+  }
+}

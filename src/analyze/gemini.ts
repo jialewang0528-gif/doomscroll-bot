@@ -291,28 +291,36 @@ const partFor = ({ type }: Media, source: object): Content => (type.startsWith("
   ? { type: "image", mime_type: type, resolution: "high", ...source }
   : { type: "video", mime_type: type, resolution: "high", processing: "static", ...source });
 
-export async function readMedia(media: Media, caption: string | null, options: ReadOptions = {}): Promise<Analysis> {
-  const { signal = AbortSignal.timeout(180_000), fetchFn = fetch, pollMs = 1000 } = options;
-  const { bytes, type } = media;
-  if (bytes.length <= INLINE_MAX_BYTES) return analyze([partFor(media, { data: bytes.toString("base64") })], caption, signal, fetchFn);
+export const readMedia = (media: Media, caption: string | null, options: ReadOptions = {}) => readSlides([media], caption, options);
 
-  return guarded("gemini", async () => {
-    const file = await upload(bytes, type, signal, fetchFn);
-    try {
-      await waitUntilActive(file, signal, fetchFn, pollMs);
-      return await analyze([partFor(media, { uri: file.uri })], caption, signal, fetchFn);
-    } finally {
-      await deleteUpload(file, fetchFn);
-    }
-  }, "again");
-}
-
-/** Reads all slides of a post together, in order. The caller keeps them small enough for one question. */
+/** Reads all slides of a post in one question, in order. What does not fit into the question is uploaded first. */
 export async function readSlides(slides: Media[], caption: string | null, options: ReadOptions = {}): Promise<Analysis> {
-  if (slides.length === 1) return readMedia(slides[0]!, caption, options);
-  const { signal = AbortSignal.timeout(180_000), fetchFn = fetch } = options;
-  const parts = slides.flatMap((slide, i): Content[] => [{ type: "text", text: `Slide ${i + 1} of ${slides.length}:` }, partFor(slide, { data: slide.bytes.toString("base64") })]);
-  return analyze(parts, caption, signal, fetchFn);
+  const { signal = AbortSignal.timeout(180_000), fetchFn = fetch, pollMs = 1000 } = options;
+  const files: UploadedFile[] = [];
+  let room = INLINE_MAX_BYTES;
+  const partOf = async (slide: Media): Promise<Content> => {
+    if (slide.bytes.length <= room) {
+      room -= slide.bytes.length;
+      return partFor(slide, { data: slide.bytes.toString("base64") });
+    }
+    const file = await upload(slide.bytes, slide.type, signal, fetchFn);
+    files.push(file);
+    await waitUntilActive(file, signal, fetchFn, pollMs);
+    return partFor(slide, { uri: file.uri });
+  };
+  try {
+    const parts = await guarded("gemini", async () => {
+      const made: Content[] = [];
+      for (const [i, slide] of slides.entries()) {
+        if (slides.length > 1) made.push({ type: "text", text: `Slide ${i + 1} of ${slides.length}:` });
+        made.push(await partOf(slide));
+      }
+      return made;
+    }, "again");
+    return await analyze(parts, caption, signal, fetchFn);
+  } finally {
+    await Promise.all(files.map((file) => deleteUpload(file, fetchFn)));
+  }
 }
 
 /** Used when even the caption cannot be read by the model, so the caption itself is not lost. */

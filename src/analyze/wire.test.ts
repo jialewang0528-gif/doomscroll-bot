@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest";
 import { lookUpOnWeb } from "../research/web.ts";
 import { writeHowToUse } from "../research/research.ts";
 import { Analysis, Mention } from "../types.ts";
-import { readCaption, readMedia } from "./gemini.ts";
+import { readCaption, readMedia, readSlides } from "./gemini.ts";
 
 /** What Google's documentation asks for. The fakes elsewhere accept anything, so these tests are the contract. */
 const API = "https://generativelanguage.googleapis.com";
@@ -178,4 +178,27 @@ test.each([
 
 test("a question that ran into Google's own time limit may have been billed", async () => {
   await expect(readCaption("cap", async () => new Response("", { status: 504 }))).rejects.toMatchObject({ retry: "again" });
+});
+
+test("slides that do not fit into one question are uploaded, stay in order, and are deleted afterwards", async () => {
+  const slide = (fill: number, megabytes: number) => ({ bytes: Buffer.alloc(megabytes * 1024 * 1024, fill), type: "video/mp4" as const });
+  let uploads = 0;
+  const deleted: string[] = [];
+  const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+    const url = String(input);
+    if (init?.method === "DELETE") { deleted.push(url); return new Response("{}"); }
+    if (url === `${API}/upload/v1beta/files`) return new Response("{}", { headers: { "x-goog-upload-url": `${API}/upload/session` } });
+    if (url === `${API}/upload/session`) {
+      const last = new Headers(init!.headers).get("x-goog-upload-command")!.includes("finalize");
+      if (last) uploads++;
+      return Response.json(last ? { file: { name: `files/f${uploads}`, uri: `${API}/v1beta/files/f${uploads}`, state: "ACTIVE" } } : {});
+    }
+    return answer(READING);
+  });
+  expect(await readSlides([slide(1, 9), slide(2, 9), slide(3, 2), slide(4, 20)], "cap", { fetchFn })).toEqual(READING);
+  const question = fetchFn.mock.calls.find(([url]) => String(url).endsWith("/interactions"))!;
+  const { input } = JSON.parse(String(question[1]!.body)) as { input: { type: string; text?: string; data?: string; uri?: string }[] };
+  expect(input.slice(0, 8).map(({ text, uri, data }) => text ?? uri ?? (data ? "inline" : ""))).toEqual([
+    "Slide 1 of 4:", "inline", "Slide 2 of 4:", `${API}/v1beta/files/f1`, "Slide 3 of 4:", "inline", "Slide 4 of 4:", `${API}/v1beta/files/f2`]);
+  expect(deleted).toEqual([`${API}/v1beta/files/f1`, `${API}/v1beta/files/f2`]);
 });

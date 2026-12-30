@@ -1,6 +1,7 @@
+import type pg from "pg";
 import * as z from "zod";
 import { captionAsAnalysis, readCaption, readMedia, readSlides } from "../src/analyze/gemini.ts";
-import { storable } from "../src/analyze/text.ts";
+import { replyTitle, storable } from "../src/analyze/text.ts";
 import { readsPages } from "../src/config.ts";
 import { db, inTransaction } from "../src/db.ts";
 import { changeInbox } from "../src/ingest/inbox.ts";
@@ -91,7 +92,8 @@ export async function readVideo(itemId: string, attempt: number, firstTry: boole
   if (item.analysis) return COMPLETE;
   const onlyLink: Reading = { saved: false, why: item.kind === "link" && !readsPages() ? "link" : "page" };
   if (!item.sourceUrl) return onlyLink;
-  if (readsPages() && classifyUrl(item.sourceUrl) === "page") return (await readPost(itemId, attempt, item, item.sourceUrl)) ?? onlyLink;
+  if (readsPages() && classifyUrl(item.sourceUrl) === "page") return (await fewTries(() => readPost(itemId, attempt, item, item.sourceUrl!))) ?? onlyLink;
+  if (readsPages() && item.kind === "ig_post" && (await joinWholePost(itemId, item.caption))) return NOT_MINE;
   const path = videoPath(itemId, attempt);
   const copy = firstTry ? null : await loadVideo(path).catch(() => null);
   const media = copy ?? (await fetchMedia(item.sourceUrl));
@@ -108,6 +110,16 @@ export async function readVideo(itemId: string, attempt: number, firstTry: boole
   }
 }
 
+/** Every try opens the page again, so an outage is not waited for: he gets the caption after three tries at most. */
+async function fewTries<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof Failure && error.retry === "wait") throw new Failure(error.message, "again", error.afterSeconds);
+    throw error;
+  }
+}
+
 /** Reads a whole post from its public page. No copy is kept, because the page can be asked again. Null if it shows nothing. */
 async function readPost(itemId: string, attempt: number, item: Work, pageUrl: string): Promise<Reading | null> {
   const post = await readPage(pageUrl);
@@ -115,30 +127,61 @@ async function readPost(itemId: string, attempt: number, item: Work, pageUrl: st
   // A pasted link brings no caption, and it must not be lost if the reading fails.
   const caption = item.caption?.trim() ? item.caption : post.caption && storable(post.caption, 10_000);
   if (caption !== item.caption) await db().query(`UPDATE items SET caption = $3, updated_at = now() WHERE ${MINE}`, [itemId, attempt, caption]);
-  const { media, coversOnly } = await fetchPost(post);
+  const { media, incomplete } = await fetchPost(post);
   if (media.length === 0) return null;
   const analysis = await readSlides(media, caption);
-  if (!(await saveReading(itemId, attempt, { ...item, caption }, analysis, coversOnly ? "cover" : null))) return NOT_MINE;
-  await replaceFirstPicture(itemId, caption).catch(() => console.warn("first_picture_kept", { itemId }));
+  if (!(await saveReading(itemId, attempt, { ...item, caption }, analysis, incomplete ? "cover" : null))) return NOT_MINE;
+  if (item.kind === "link" && post.slides.length > 1) await takeOverPicture(itemId, caption).catch(() => console.warn("first_picture_kept", { itemId }));
   return COMPLETE;
 }
 
-/**
- * He shared a post, only its first picture came, and he pasted its link to have the rest. The picture's item is then
- * dropped for the whole one. Its message goes along, so the reel stays until he has unsent both. Nothing but the
- * caption shows that they are the same post, so a short one is not trusted.
+/*
+ * A shared post brings only its first picture, so he may paste its link too, before or after. The two must end as one
+ * item: the whole post. Only the caption shows that they belong together, so it must be long enough to mean something,
+ * the whole one must come from a link he pasted, and there must be exactly one candidate, sent within three days of it. The messages move along, so
+ * the post stays until he has unsent them all.
  */
-async function replaceFirstPicture(itemId: string, caption: string | null): Promise<void> {
-  const words = (caption ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  if (words.length < 20) return;
+const wordsOf = (caption: string | null) => (caption ?? "").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+type Twin = { id: string; caption: string; title: string | null; mid: string };
+
+async function onlyTwin(client: pg.PoolClient, itemId: string, caption: string | null, where: string): Promise<Twin | null> {
+  const words = wordsOf(caption);
+  if (words.length < 20) return null;
+  const { rows } = await client.query<Twin>(
+    `SELECT id, caption, analysis->>'title' AS title, mid FROM items
+     WHERE id <> $1 AND caption IS NOT NULL AND ${where}
+       AND sent_at BETWEEN (SELECT sent_at FROM items WHERE id = $1) - interval '3 days' AND (SELECT sent_at FROM items WHERE id = $1) + interval '3 days'`, [itemId]);
+  const same = rows.filter((row) => wordsOf(row.caption) === words);
+  return same.length === 1 ? same[0]! : null;
+}
+
+async function merge(client: pg.PoolClient, from: string, into: string): Promise<void> {
+  await client.query("UPDATE item_messages SET item_id = $1 WHERE item_id = $2", [into, from]);
+  await client.query("DELETE FROM items WHERE id = $1", [from]);
+}
+
+/** The whole post was read. If its first picture is still being read, that run finds nothing left to do, and stays silent. */
+async function takeOverPicture(itemId: string, caption: string | null): Promise<void> {
   await changeInbox(async (client) => {
-    const { rows } = await client.query<{ id: string; caption: string }>(
-      "SELECT id, caption FROM items WHERE kind = 'ig_post' AND status = 'ready' AND error_code = 'one_image' AND id <> $1 AND caption IS NOT NULL", [itemId]);
-    const same = rows.filter((row) => row.caption.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "") === words).map((row) => row.id);
-    if (same.length === 0) return;
-    await client.query("UPDATE item_messages SET item_id = $1 WHERE item_id = ANY($2)", [itemId, same]);
-    await client.query("DELETE FROM items WHERE id = ANY($1)", [same]);
+    const picture = await onlyTwin(client, itemId, caption, "kind = 'ig_post' AND (error_code = 'one_image' OR analysis IS NULL AND status IN ('received', 'processing'))");
+    if (picture) await merge(client, picture.id, itemId);
   });
+}
+
+/** The first picture of a post that was already read in full. Returns true if there is nothing left to read. */
+async function joinWholePost(itemId: string, caption: string | null): Promise<boolean> {
+  const joined = await changeInbox(async (client) => {
+    const whole = await onlyTwin(client, itemId, caption, "kind = 'link' AND analysis IS NOT NULL AND (error_code IS NULL OR error_code = 'cover')");
+    if (!whole) return null;
+    const { rows } = await client.query<{ mid: string; owner: string }>("SELECT mid, sender_id AS owner FROM items CROSS JOIN owner WHERE id = $1", [itemId]);
+    if (!rows[0]) return null;
+    await merge(client, itemId, whole.id);
+    return { ...rows[0], whole };
+  });
+  if (!joined) return false;
+  await sendReply(`already:${joined.mid}:${joined.whole.id}`, joined.owner, `Already saved: ${replyTitle(joined.whole.title ?? "")}. Ask Claude about it.`)
+    .catch(() => console.warn("already_not_said", { itemId }));
+  return true;
 }
 
 /** Used when there is no video to read, and `why` says why not. Returns whether anything was saved. */

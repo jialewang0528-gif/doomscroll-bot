@@ -1,3 +1,4 @@
+import { readsPages } from "../config.ts";
 import { Analysis, Research, type ErrorCode } from "../types.ts";
 import type { ItemRow, TypedMessage } from "./queries.ts";
 
@@ -22,13 +23,14 @@ const REASONS: Record<Exclude<ErrorCode, "one_image" | "cover">, [why: string, n
 const LOOKUPS = "The lookups are still running, so facts about repos and tools are missing for now. Check again in a few minutes.";
 
 /** A code from another version of the bot counts as internal. */
-const reasonFor = (code: string | null) => REASONS[code !== null && Object.hasOwn(REASONS, code) ? code as keyof typeof REASONS : "internal"];
+const REFUSED: [string, string] = ["Instagram would not show the post's public page, so it may be private or deleted", "Send it again later to retry."];
+const reasonFor = (code: string | null) => (code === "page" && readsPages() ? REFUSED : REASONS[code !== null && Object.hasOwn(REASONS, code) ? code as keyof typeof REASONS : "internal"]);
 
 /** What was read, whatever is still to come. */
 function readingNote({ partial, error_code: code }: ItemRow): string | null {
   if (!partial) return null;
-  if (code === "one_image") return "Partial: this post arrived as one image, which was read. If it has more slides, they are missing: send the bot screenshots of them, or paste the post's link if it can read public pages.";
-  if (code === "cover") return "Partial: a video in this post could not be had, because Instagram does not let it play outside its app. Its cover, any other slides and the caption were read. What was said in the video is missing.";
+  if (code === "one_image") return `Partial: this post arrived as one image, which was read. If it has more slides, they are missing: ${readsPages() ? "paste the post's link to the bot, and it reads all of them" : "send the bot screenshots of them"}.`;
+  if (code === "cover") return "Partial: a video in this post could not be had, because Instagram keeps it to its app or it was too large. Its cover, any other slides and the caption were read. What was said in the video is missing.";
   const [why, next] = reasonFor(code);
   return `Partial: only the caption was read, because ${why}. What was said or shown is missing. ${next}`;
 }

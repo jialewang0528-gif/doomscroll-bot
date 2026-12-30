@@ -230,7 +230,7 @@ the post's public embed page, the one Instagram offers for showing a post on oth
 **Know this first.** Instagram's terms forbid collecting data by automated means without its written permission, and this is
 automated. Instagram could block it, or act against your Meta app or accounts. It is off unless you decide otherwise.
 
-To keep it small, the bot asks for one page per post that you send it yourself. It uses no login and no cookies, says its own name, never
+To keep it small, the bot asks only for the page of a post that you send it yourself, and at most three times if a try to read it failed. It uses no login and no cookies, says its own name, never
 tries another way when it is refused, and leaves alone any video that Instagram keeps to its app. The video is deleted once it was read.
 
 To turn it on, add `READ_PUBLIC_PAGES` with the value `on` in Vercel, for **Production**, and deploy. To turn it off, remove it and deploy.

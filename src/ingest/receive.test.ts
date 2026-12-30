@@ -440,6 +440,18 @@ describe("answers to typed messages", () => {
     expect(answer).toEqual([{ key: `item:${saved[0]!.id}:1`, to: OWNER, text: "I can't read pasted links. Share the reel to me from inside Instagram instead." }]);
   });
 
+  test("with public pages on, an Instagram link that names no post always gets a true answer, also next to a reel", async () => {
+    config().READ_PUBLIC_PAGES = "on";
+    try {
+      const line = "I can't open that kind of Instagram link. Paste one with /p/ or /reel/ in it.";
+      await deliver(async () => {}, dm("r", { attachments: [reel("1")] }));
+      expect((await deliver(async () => {}, dm("s", { text: "here https://www.instagram.com/share/p/BAabc123xyz" }, { at: T0 + 1000 }))).map(({ text }) => text)).toEqual([line]);
+      expect((await deliver(async () => {}, dm("t", { text: "https://www.instagram.com/share/p/BAabc123xyz" }, { at: T0 + 9_000_000 }))).map(({ text }) => text)).toEqual([line]);
+    } finally {
+      config().READ_PUBLIC_PAGES = "off";
+    }
+  });
+
   test("with public pages on, a page is not answered before it was read, and one that was half read is read again", async () => {
     config().READ_PUBLIC_PAGES = "on";
     try {

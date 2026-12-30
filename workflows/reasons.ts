@@ -30,19 +30,23 @@ export const PARTIAL: Record<ErrorCode, string> = {
   gone: "Instagram wouldn't give me the video. Send a screen recording for the rest.",
   too_large: "The video is over 100 MB. Send a screen recording of the part you want.",
   one_image: "If the post has more slides, send me screenshots of them.",
-  cover: "Instagram doesn't let that video play outside its app, so I read its cover and caption.",
+  cover: "Instagram won't share its video, or it's too big. I read its cover and the rest.",
   quota: "Today's reading limit is used up. Send it again tomorrow for the rest.",
   unreadable: "I couldn't read the video. Send it again, or send a screen recording.",
   internal: "Something broke on my side. Send it again for the rest.",
 };
 
 const SAVED: Partial<Record<ErrorCode, string>> = { one_image: "Saved one image", cover: "Saved, but without the video" };
-const PASTE_LINK = "Instagram gave me just one picture. If there are more, tap Share, then Copy link, and paste it here. I'll read every slide.";
+/** What is true instead when the bot may open public pages. */
+const WITH_PAGES: Partial<Record<ErrorCode, string>> = {
+  one_image: "Instagram gave me just one picture. If there are more, tap Share, then Copy link, and paste it here. I'll read every slide.",
+  page: "Instagram wouldn't show me that post. It may be private or deleted. Send it again later to retry.",
+};
 
 export type Ending = { failed: boolean; title: string; why: ErrorCode | null };
 export function replyText({ failed, title, why }: Ending): string {
-  if (failed) return FAILED[why ?? "internal"];
+  if (failed) return (why === "page" && readsPages() && WITH_PAGES.page) || FAILED[why ?? "internal"];
   if (!why) return `Saved: ${replyTitle(title)}`;
-  const line = why === "one_image" && readsPages() ? PASTE_LINK : PARTIAL[why];
+  const line = (readsPages() && WITH_PAGES[why]) || PARTIAL[why];
   return `${SAVED[why] ?? "Saved, but only from its caption"}: ${replyTitle(title)}\n${line}`;
 }

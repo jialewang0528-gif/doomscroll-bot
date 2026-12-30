@@ -1,4 +1,5 @@
 import type pg from "pg";
+import { readsPages } from "../config.ts";
 import { db } from "../db.ts";
 import type { IncomingEvent } from "../types.ts";
 import type { Run } from "./cap.ts";
@@ -107,6 +108,14 @@ async function answerTexts(client: pg.PoolClient, texts: TextEvent[]): Promise<L
   const alone = new Set(rows.map(({ place }) => texts[place]!));
   const links = texts.filter((event) => hasLink(event.text) && (alone.has(event) || event.text.split(/\s+/).every(hasLink))).map((event) => (
     { key: `link:${event.mid}`, text: "I can only read reels and posts shared inside Instagram." }));
+  // Asked to paste a link, he may paste one of a kind that names no post. That always gets an answer.
+  if (readsPages()) {
+    for (const event of texts.filter(({ text }) => /instagram\.com\//i.test(text))) {
+      const line = { key: `link:${event.mid}`, text: "I can't open that kind of Instagram link. Paste one with /p/ or /reel/ in it." };
+      const at = links.findIndex(({ key }) => key === line.key);
+      links.splice(at < 0 ? links.length : at, at < 0 ? 0 : 1, line);
+    }
+  }
   const sentences = [...alone].filter((event) => !hasLink(event.text) && isMoreThanSmallTalk(event.text));
   if (sentences.length === 0 || rows[0]?.told) return links;
   const first = new Date(Math.min(...sentences.map((event) => event.sentAt.getTime())));

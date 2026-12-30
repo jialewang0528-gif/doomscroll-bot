@@ -1,6 +1,7 @@
 import type { Client } from "@modelcontextprotocol/client";
 import * as fc from "fast-check";
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { config } from "../config.ts";
 import { db } from "../db.ts";
 import type { Analysis, Research } from "../types.ts";
 import { call, callJson, connect, finding, repo, seed, startServer, typed, type Detail, type Page, type Row } from "./harness.fixture.ts";
@@ -277,6 +278,13 @@ describe("status is always plain (I6)", () => {
     const partial = "Partial: this post arrived as one image, which was read. If it has more slides, they are missing: send the bot screenshots of them.";
     expect(await note({ kind: "ig_post", partial: true, errorCode: "one_image" })).toBe(partial);
     expect(await note({ kind: "ig_post", status: "processing", partial: true, errorCode: "one_image" })).toBe(`${partial} ${LOOKUPS}`);
+    config().READ_PUBLIC_PAGES = "on";
+    expect(await note({ kind: "ig_post", partial: true, errorCode: "one_image" })).toContain("paste the post's link to the bot");
+    config().READ_PUBLIC_PAGES = "off";
+  });
+
+  test("a video that Instagram keeps to its app was read from its cover", async () => {
+    expect(await note({ partial: true, errorCode: "cover" })).toMatch(/^Partial: a video in this post could not be had.*What was said in the video is missing\.$/);
   });
 
   test("a full reading, one with no reason saved, and one not read yet", async () => {

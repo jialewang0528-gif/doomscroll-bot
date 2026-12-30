@@ -32,7 +32,8 @@ describe("what the owner reads", () => {
     for (const why of reasons) {
       for (const text of [replyText({ ...failed, why }), replyText({ ...full, why })]) {
         expect(text.length).toBeLessThan(130);
-        expect(text).toMatch(/\b[Ss]end\b|Share/);
+        // Of a video that Instagram keeps to its app there is no more to be had, so nothing is asked of him.
+        if (text !== replyText({ ...full, why: "cover" })) expect(text).toMatch(/\b[Ss]end\b|Share/);
       }
     }
   });

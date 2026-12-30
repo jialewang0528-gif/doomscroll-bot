@@ -65,7 +65,7 @@ describe("the slides", () => {
   const at = (name: string) => `https://a.cdninstagram.com/${name}`;
   const picture: Slide = { video: null, image: at("p.jpg"), isVideo: false };
   const video: Slide = { video: at("v.mp4"), image: at("cover.jpg"), isVideo: true };
-  const types = async (slides: Slide[], fetchFn = files()) => { const { media, coversOnly } = await fetchPost({ caption: null, slides }, { fetchFn }); return [media.map(({ type }) => type), coversOnly]; };
+  const types = async (slides: Slide[], fetchFn = files()) => { const { media, incomplete } = await fetchPost({ caption: null, slides }, { fetchFn }); return [media.map(({ type }) => type), incomplete]; };
 
   test("come in order, videos as videos", async () => {
     expect(await types([video])).toEqual([["video/mp4"], false]);
@@ -77,14 +77,24 @@ describe("the slides", () => {
     expect(await types([picture, { ...video, video: null }])).toEqual([["image/jpeg", "image/jpeg"], true]);
   });
 
-  test("a video too large to go with the others is replaced by its cover, but one that is alone is not", async () => {
-    const large = files(8 * 1024 * 1024);
-    expect(await types([video, picture], large)).toEqual([["image/jpeg", "image/jpeg"], true]);
-    expect(await types([video], large)).toEqual([["video/mp4"], false]);
+  test("large videos stay videos, until together they would pass the limit for one", async () => {
+    const large = files(40 * 1024 * 1024);
+    expect(await types([video, video, video], large)).toEqual([["video/mp4", "video/mp4", "image/jpeg"], true]);
+  });
+
+  test("a slide that is refused does not cost him the others, but the only one has to say why", async () => {
+    const some = vi.fn<typeof fetch>(async (url) => (String(url).endsWith("gone.jpg") ? new Response(null, { status: 403 }) : files()(url)));
+    const gone: Slide = { video: null, image: at("gone.jpg"), isVideo: false };
+    expect(await types([picture, gone, picture], some)).toEqual([["image/jpeg", "image/jpeg"], true]);
+    await expect(types([gone], some)).rejects.toMatchObject({ message: "media_http_403" });
   });
 
   test("addresses in the page are not trusted: only Meta's media hosts are ever asked", async () => {
     const fetchFn = files();
+    const picture = { video: null, image: at("p.jpg"), isVideo: false };
+    expect((await fetchPost({ caption: null, slides: [picture, { ...picture, image: "https://evil.com/x.jpg" }] }, { fetchFn })).media).toHaveLength(1);
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([at("p.jpg")]);
+    fetchFn.mockClear();
     for (const url of ["https://evil.com/v.mp4", "http://169.254.169.254/", "https://a.cdninstagram.com.evil.com/x.jpg"]) {
       await expect(fetchPost({ caption: null, slides: [{ video: null, image: url, isVideo: false }] }, { fetchFn })).rejects.toMatchObject({ message: "media_blocked_url" });
     }
